@@ -50,6 +50,8 @@ Libraries
   subject to the GNU General Public License. This app uses FFmpeg only to
   read audio and video. Source code: https://github.com/PyAV-Org/pyav-ffmpeg
 * ONNX Runtime (MIT License)
+* Sparkle (MIT License), https://sparkle-project.org, in the macOS app only. Its
+  licence is in the app as Sparkle-LICENSE.txt.
 * Silero VAD v6.2 (MIT License), https://github.com/snakers4/silero-vad,
   in the form published in the faster-whisper repository
 * pywebview (BSD 3-Clause License)

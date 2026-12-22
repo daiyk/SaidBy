@@ -11,6 +11,7 @@ app, notably a clone's ``.git`` folder, which can hold access credentials.
 
 from __future__ import annotations
 
+import argparse
 import shutil
 import sys
 from pathlib import Path
@@ -77,6 +78,11 @@ def stage(source: Path, target: Path) -> List[catalog.ModelSpec]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Prepare the models that ship inside the app.")
+    parser.add_argument(
+        "--require-speaker-model", action="store_true", help="fail when no speaker model is there"
+    )
+    options = parser.parse_args()
     try:
         staged = stage(SOURCE, TARGET)
     except BundleError as exc:
@@ -86,6 +92,9 @@ def main() -> int:
         size = sum(f.stat().st_size for f in (TARGET / spec.id).rglob("*") if f.is_file())
         print(f"Bundling {spec.name} ({size / 1e6:.0f} MB)")
     if not any(spec.kind == catalog.DIARIZATION for spec in staged):
+        if options.require_speaker_model:
+            print(f"ERROR: no speaker model in {SOURCE}.", file=sys.stderr)
+            return 1
         print(
             "NOTE: no speaker model is bundled. People will have to download one to see who "
             f"spoke. Put pyannote-community-1 in {SOURCE} to include it."

@@ -337,6 +337,75 @@ class TestSettingsAndModels:
         assert len(opened) == 2
 
 
+class TestUpdates:
+    class Updater:
+        checks = 0
+
+        def check(self):
+            self.checks += 1
+
+    def test_without_an_updater_the_releases_page_opens(self, core, monkeypatch):
+        opened = []
+        monkeypatch.setattr("speech_app.core.webbrowser.open", opened.append)
+        assert core.snapshot()["app"]["can_update"] is False
+        core.check_for_updates()
+        assert opened == ["https://github.com/daiyk/Speech-Speaker-Recognition/releases"]
+
+    def test_no_update_while_work_is_running(self, core, wav, monkeypatch):
+        import threading
+
+        from speech_app.core import UserError
+
+        core.updater = self.Updater()
+        assert core.snapshot()["app"]["can_update"] is True
+        running, go_on = threading.Event(), threading.Event()
+        original = FakeTranscriber.transcribe
+
+        def slow(self, *args, **kwargs):
+            running.set()
+            assert go_on.wait(10)
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(FakeTranscriber, "transcribe", slow)
+        core.stage_files([str(wav)])
+        core.start(OPTIONS)
+        assert running.wait(10) and core.busy()
+        with pytest.raises(UserError, match="Wait for the current items to finish"):
+            core.check_for_updates()
+        assert core.updater.checks == 0
+        go_on.set()
+        wait_for(core)
+        assert not core.busy()
+        core.check_for_updates()
+        assert core.updater.checks == 1
+
+    def test_only_the_packaged_app_updates_itself(self):
+        from speech_app import updates
+
+        assert updates.create(lambda: False) is None
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="Sparkle is for macOS")
+    def test_the_restart_waits_for_running_work(self, monkeypatch):
+        import threading
+
+        from PyObjCTools import AppHelper
+
+        from speech_app import updates
+
+        monkeypatch.setattr(AppHelper, "callAfter", lambda function, *args: function(*args))
+        monkeypatch.setattr(updates.time, "sleep", lambda seconds: threading.Event().wait(0.01))
+        delegate = updates._delegate_class().alloc().init()
+        postpone = delegate.updater_shouldPostponeRelaunchForUpdate_untilInvokingBlock_
+        busy, installed = threading.Event(), threading.Event()
+        delegate.busy = busy.is_set
+        assert not postpone(None, None, installed.set)
+        busy.set()
+        assert postpone(None, None, installed.set)
+        assert not installed.wait(0.1)
+        busy.clear()
+        assert installed.wait(5)
+
+
 class TestServer:
     @pytest.fixture
     def server(self, core):
@@ -381,6 +450,11 @@ class TestServer:
         for path in ("/../core.py", "/..%2Fcore.py", "/missing.js"):
             assert self.request(server, "GET", path)[0].status == 404
         assert b"http://" not in data.replace(b"http://www.w3.org", b"")  # nothing loaded from the internet
+
+    def test_check_for_updates(self, server, core):
+        core.updater = TestUpdates.Updater()
+        response, _ = self.request(server, "POST", "/api/updates/check")
+        assert response.status == 200 and core.updater.checks == 1
 
     def test_a_job_through_the_api(self, server, core, wav):
         assert self.request(server, "POST", "/api/staged", {"paths": [str(wav)]})[0].status == 200

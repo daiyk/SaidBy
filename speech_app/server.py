@@ -217,6 +217,10 @@ class Server:
             core.open_link(str(body_json(handler).get("url") or ""))
             return {"ok": True}
 
+        def post_check_updates(handler: "Handler", query: Any) -> Any:
+            core.check_for_updates()
+            return {"ok": True}
+
         def get_notices(handler: "Handler", query: Any) -> Any:
             return {"text": core.notices()}
 
@@ -247,6 +251,7 @@ class Server:
             ("POST", re.compile(r"/api/choose-folder"), post_choose_folder),
             ("POST", re.compile(r"/api/reveal"), post_reveal),
             ("POST", re.compile(r"/api/open-link"), post_open_link),
+            ("POST", re.compile(r"/api/updates/check"), post_check_updates),
             ("GET", re.compile(r"/api/notices"), get_notices),
         ]
 

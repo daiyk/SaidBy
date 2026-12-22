@@ -1,4 +1,4 @@
-"""Download worker: the only part of the program that uses the network.
+"""Download worker: the only part of the pipeline that uses the network.
 
 Run as ``python -m speech_pipeline.download <model id> <target folder>`` (the
 packaged app calls itself with ``--download-worker`` instead). It prints one

@@ -22,7 +22,7 @@ from typing import Any, List, Optional
 # any other library is loaded.
 import speech_pipeline  # noqa: F401
 
-from . import APP_NAME, paths
+from . import APP_NAME, paths, updates
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -153,11 +153,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     server.start()
+    if native:
+        core.updater = updates.create(core.busy)
     if native and dialogs is not None and _run_window(core, server, dialogs, options.debug):
         return 0
 
     # No window system (or --browser): fall back to the default web browser.
     core.dialogs = None
+    core.updater = None
     webbrowser.open(server.start_url)
     log.info("The app is open in your web browser. Close this program to quit.")
     try:

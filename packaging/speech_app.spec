@@ -8,7 +8,7 @@
 # the user installs nothing else. Use the build scripts next to this file to
 # also produce the installer.
 
-import os
+import re
 import sys
 from pathlib import Path
 
@@ -16,7 +16,11 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metada
 
 ROOT = Path(SPECPATH).parent
 APP_NAME = "Speech Speaker Recognition"
-VERSION = "0.2.0"
+VERSION = re.search(
+    r'^__version__ = "([^"]+)"$',
+    (ROOT / "speech_pipeline" / "__init__.py").read_text(encoding="utf-8"),
+    re.MULTILINE,
+).group(1)
 
 datas, binaries, hiddenimports = [], [], []
 
@@ -131,6 +135,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleDisplayName": APP_NAME,
             "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,  # what the updater compares
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "13.0",
             "LSApplicationCategoryType": "public.app-category.productivity",

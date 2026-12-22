@@ -1,33 +1,33 @@
-# Builds the installers on GitHub's machines. Started by hand from the
-# Actions tab; not yet run, so expect to adjust it on first use.
-name: Build installers
+# Builds the Windows installers on GitHub's machines. Started by hand from the
+# Actions tab; not yet run, so expect to adjust it on first use. The macOS app
+# is built and published by release.yml.
+name: Build Windows installers
 
 on:
   workflow_dispatch:
 
-jobs:
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: ./packaging/build_macos.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: dist/*.dmg
+permissions:
+  contents: read
 
+jobs:
   windows:
     runs-on: windows-latest
     strategy:
       matrix:
         flavour: ["", "-Cuda"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Get the speaker model that ships inside the app
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: ./packaging/fetch_speaker_model.sh
       - run: choco install innosetup --no-progress -y
       - run: powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 ${{ matrix.flavour }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows${{ matrix.flavour }}
           path: dist/*-setup.exe

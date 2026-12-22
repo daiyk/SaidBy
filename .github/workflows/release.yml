@@ -1,0 +1,146 @@
+# Every pushed tag runs the tests. A tag such as v0.3.0 is then built, signed
+# for in-app updates and published as a GitHub release; installed copies of the
+# app find it there. Nothing is published unless every step before it worked.
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   SPARKLE_PRIVATE_KEY  signs the updates; keep the same one for every release
+#   HF_TOKEN             a read-only Hugging Face token of an account that has
+#                        accepted the terms of the bundled speaker model
+#
+# "Run workflow" does the same without publishing: the result is attached to
+# the run. See packaging/README.md.
+name: Release
+
+on:
+  push:
+    tags: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  queue: max
+
+env:
+  UV_LOCKED: "1"  # exactly the library versions in uv.lock
+  PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check that this tag can be released
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
+          HAS_HF_TOKEN: ${{ secrets.HF_TOKEN != '' }}
+        run: |
+          failed=0
+          problem() { echo "::error::$1"; failed=1; }
+          [ "$HAS_SPARKLE_KEY" = true ] || problem "The repository secret SPARKLE_PRIVATE_KEY is missing."
+          [ "$HAS_HF_TOKEN" = true ] || problem "The repository secret HF_TOKEN is missing."
+          notes="$(python3 packaging/release.py "$GITHUB_REF_NAME" 2>&1)" || problem "$notes"
+          newest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 100 --json tagName --jq '.[].tagName' | sort -V | tail -1)"
+          if [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" "$GITHUB_REF_NAME" | sort -V | tail -1)" = "$newest" ]; then
+            problem "$newest is already published, so $GITHUB_REF_NAME would not be an update."
+          fi
+          exit "$failed"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --group dev
+      - run: uv run pytest -q
+
+  macos:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write  # to create the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Read the version
+        run: |
+          version="$(python3 -c 'import sys; sys.path.insert(0, "packaging"); import release; print(release.code_version())')"
+          python3 packaging/release.py "v$version" > "$RUNNER_TEMP/notes.md"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Get the speaker model that ships inside the app
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: ./packaging/fetch_speaker_model.sh
+
+      - name: Work out the public update key
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          key="$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | xcrun swift packaging/sparkle_public_key.swift)"
+          echo "SPARKLE_PUBLIC_KEY=$key" >> "$GITHUB_ENV"
+
+      # Installed copies only accept updates signed with the key they know.
+      - name: Check that the key is the one of the previous release
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          tools="$(./packaging/fetch_sparkle.sh)"
+          if [ -z "$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')" ]; then
+            echo "This is the first release."
+            exit 0
+          fi
+          gh release download --pattern appcast.xml --dir "$RUNNER_TEMP/previous"
+          printf '%s\n' "$SPARKLE_PRIVATE_KEY" |
+            "$tools/bin/sign_update" --ed-key-file - --verify "$RUNNER_TEMP/previous/appcast.xml" ||
+            { echo "::error::SPARKLE_PRIVATE_KEY is not the key of the previous release. Installed copies would refuse this update."; exit 1; }
+
+      - name: Build the app
+        env:
+          REQUIRE_SPEAKER_MODEL: "1"
+        run: ./packaging/build_macos.sh
+
+      - name: Start the app once
+        run: ./packaging/smoke_test.sh "$VERSION"
+
+      - name: Sign the update
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          ./packaging/sign_release.sh "dist/Speech-Speaker-Recognition-$VERSION-macos-arm64.dmg" \
+            "$RUNNER_TEMP/notes.md" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" dist/release
+
+      - uses: actions/upload-artifact@v7
+        if: env.PUBLISH != 'true'
+        with:
+          name: macos
+          path: |
+            dist/release/*.dmg
+            dist/release/appcast.xml
+
+      # As a draft first, so that nobody sees a release without its files.
+      - name: Publish the release
+        if: env.PUBLISH == 'true'
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --draft --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$tag" dist/release/*.dmg dist/release/appcast.xml --clobber
+          gh release edit "$tag" --draft=false --latest

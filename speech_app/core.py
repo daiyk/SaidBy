@@ -50,7 +50,7 @@ from speech_pipeline.store import (
     store_summary,
 )
 
-from . import APP_NAME, paths
+from . import APP_NAME, paths, updates
 from . import settings as settings_module
 from .keep_awake import keep_awake
 
@@ -177,6 +177,8 @@ def _data_to_result(data: Dict[str, Any]) -> TranscriptionResult:
 class AppCore:
     def __init__(self, dialogs: Optional[Dialogs] = None):
         self.dialogs = dialogs
+        # Set once the app window runs; None when this build cannot update itself.
+        self.updater: Optional[updates.SparkleUpdater] = None
         self.settings = settings_module.load(paths.settings_file())
         self.store = ModelStore(
             models_dir=paths.models_dir(), bundled_dirs=paths.bundled_model_dirs()
@@ -224,6 +226,7 @@ class AppCore:
                     "version": __version__,
                     "platform": sys.platform,
                     "native_dialogs": self.dialogs is not None,
+                    "can_update": self.updater is not None,
                     "models_dir": str(self.store.models_dir),
                     "data_dir": str(paths.data_dir()),
                 },
@@ -918,6 +921,25 @@ class AppCore:
                     self._pipeline_busy.release()
             self.store.remove(spec)
         self.refresh_models()
+
+    # -- updates ------------------------------------------------------------------
+
+    def busy(self) -> bool:
+        """Whether quitting now would interrupt a transcription or a download."""
+        with self._lock:
+            return any(job.status in (QUEUED, RUNNING) for job in self._jobs.values()) or any(
+                download.state == "downloading" for download in self._downloads.values()
+            )
+
+    def check_for_updates(self) -> None:
+        """Look for a new version, or open the releases page if this build cannot."""
+        if self.updater is None:
+            webbrowser.open(updates.RELEASES_URL)
+        elif self.busy():
+            # Installing an update restarts the app.
+            raise UserError("Wait for the current items to finish, then check for updates.")
+        else:
+            self.updater.check()
 
     # -- the system -------------------------------------------------------------
 

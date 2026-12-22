@@ -861,7 +861,8 @@ function renderAbout(state) {
     <div class="card panel">
       <h2>${esc(state.app.name)}</h2>
       <p>Version ${esc(state.app.version)}</p>
-      <p>Everything runs on this computer. Your recordings and transcripts are never uploaded, and the app sends no usage statistics. The internet is used for one thing only: downloading a model when you ask for it.</p>
+      <p><button class="btn small" data-check-updates>${state.app.can_update ? 'Check for updates' : 'Open the download page'}</button></p>
+      <p>Everything runs on this computer. Your recordings and transcripts are never uploaded, and the app sends no usage statistics. The internet is only used when you ask for it: to download a model, or to check for a new version.</p>
     </div>
     <div class="card panel">
       <h2>Credits</h2>
@@ -984,6 +985,8 @@ document.addEventListener('click', (event) => {
     }
   } else if (on('[data-clear-token]')) {
     attempt(api('POST', '/api/settings', { huggingface_token: '' }));
+  } else if (on('[data-check-updates]')) {
+    attempt(api('POST', '/api/updates/check'));
   } else if ((target = on('[data-reveal]'))) {
     attempt(api('POST', '/api/reveal', { path: target.dataset.reveal }));
   }

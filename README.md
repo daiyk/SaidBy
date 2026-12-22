@@ -6,12 +6,14 @@ and a command line and Python API underneath it.
 
 - **No terminal needed.** Choose files, pick a model, press a button, save the result.
 - **Nothing else to install.** No FFmpeg, no Python setup for people using the installer.
-- **Offline and private.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is used for one thing: downloading a model when you ask for it.
+- **Offline and private.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is only used when you ask for it: to download a model, or to check for a new version.
 - **Models are interchangeable.** Whisper, Cohere Transcribe 2, pyannote and NVIDIA Nemotron can be mixed freely, and new ones are added in one place.
 
 ## The desktop app
 
-Install it from an installer (see [packaging/README.md](packaging/README.md) for how to build one), or run it from the source:
+On an Apple Silicon Mac, download the `.dmg` from the [releases](https://github.com/daiyk/Speech-Speaker-Recognition/releases) and drag the app onto Applications. The app is not notarized by Apple: if macOS blocks the first start and you trust the download, choose *System Settings > Privacy & Security > Open Anyway*. Later versions install from inside the app: *About > Check for updates*.
+
+[packaging/README.md](packaging/README.md) describes how to build an installer yourself and how to publish a release. To run the app from the source:
 
 ```bash
 uv sync
@@ -55,6 +57,7 @@ A model already in this computer's Hugging Face cache is found and reused instea
 - `speech_pipeline` switches off the usage tracking of pyannote.audio and ONNX Runtime, and puts Hugging Face's libraries in offline mode, before any of them is loaded.
 - Models are only ever read from folders on disk. The pipeline never downloads anything.
 - Downloads happen in a separate helper process, started only by the *Download* button or `speech-pipeline models download`.
+- The app looks for a new version only when you press *Check for updates*. That asks GitHub for this project's release feed and sends no information about you or your files. An update is only installed if it carries this project's signature.
 - The app's interface is served to its own window from `127.0.0.1` and is protected by a random key created at each start; it loads nothing from the internet.
 
 ## Command line
@@ -122,14 +125,15 @@ speech_pipeline/          the engine, usable on its own
   align.py                gives each word a speaker; the same for every model pair
   assets/                 voice detector (fixes one in faster-whisper 1.2.1 that loses speech)
   pipeline.py             decode -> speakers -> speech -> align -> result
-  store.py, download.py   where models live; the only code that goes online
+  store.py, download.py   where models live; the only code here that goes online
   privacy.py              tracking and network switches
 speech_app/               the desktop app
   core.py                 file queue, jobs, results, model downloads, settings
   server.py               local server behind the window
+  updates.py              in-app updates of the macOS app (Sparkle)
   keep_awake.py           no sleep and no macOS App Nap while a job runs
   web/                    the interface (plain HTML, CSS and JavaScript)
-packaging/                installer builds
+packaging/                installer builds and releases
 ```
 
 The pipeline only knows the two interfaces in `engines/base.py`, so models are swapped without touching it.

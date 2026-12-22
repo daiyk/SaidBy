@@ -6,9 +6,10 @@ when they are imported, as does huggingface_hub for its offline mode, so
 :func:`apply` has to run before any of them is imported. ``speech_pipeline``
 calls it as the first statement of its ``__init__``.
 
-The only code allowed online is the download worker
+The only code here allowed online is the download worker
 (``speech_pipeline.download``), which runs in its own process with
-``SPEECH_PIPELINE_ONLINE=1`` and only when the user asks for a model.
+``SPEECH_PIPELINE_ONLINE=1`` and only when the user asks for a model. The
+desktop app adds one more, also on request: ``speech_app.updates``.
 """
 
 import os

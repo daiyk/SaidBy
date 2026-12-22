@@ -10,5 +10,5 @@ from .config import Config  # noqa: E402
 from .models import SpeakerSegment, TranscriptionResult  # noqa: E402
 from .pipeline import SpeechPipeline  # noqa: E402
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = ["SpeechPipeline", "TranscriptionResult", "SpeakerSegment", "Config"]

@@ -1,9 +1,23 @@
 # Windows app and NVIDIA add-on: plan and handover
 
 Written on 2026-12-22, to continue the work on a Windows PC with an NVIDIA card.
-Nothing in this file is implemented yet, except where it says so.
 
-## Where things stand
+**Steps 1 to 3 are done** (2026-12-22, Windows 11, RTX 4090 Laptop GPU). How it works now is described in `packaging/README.md`, "The NVIDIA add-on". The rest of this file is the plan as it was written.
+
+What came out differently:
+
+- torch did not have to leave PyInstaller's archive. Putting the add-on's folder first on `sys.path` is enough.
+- The processor build of `torchaudio` works with CUDA torch, so the add-on is one package.
+- One transcription with Whisper large-v3 turbo and pyannote takes 4.2 GB of the card's memory. The add-on is therefore offered from 6 GB.
+- `uv.lock` gave the installer build the CUDA package even without the `cuda` extra. `pyproject.toml` now declares the two as conflicting.
+
+Still open:
+
+- **RTX 50 series.** The `cu126` build does not support it, and PyTorch 2.14.1 has only CUDA 13 builds beyond that, while CTranslate2 4.9 needs the CUDA 12 libraries. Either wait for a CTranslate2 with CUDA 13, or add NVIDIA's CUDA 12 libraries to the add-on for Whisper.
+- In-app updates on Windows through WinSparkle.
+- `.github/workflows/build-installers.yml` has never run.
+
+## Where things stood
 
 - The macOS app updates itself through Sparkle, and a pushed version tag releases it (`packaging/README.md`). The update was tested with a local feed; the GitHub workflow has not run yet.
 - The Windows scripts (`packaging/build_windows.ps1`, `packaging/installer.iss`, `.github/workflows/build-installers.yml`) are written but have **never been run**.

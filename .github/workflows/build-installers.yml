@@ -1,7 +1,7 @@
-# Builds the Windows installers on GitHub's machines. Started by hand from the
+# Builds the Windows installer on GitHub's machines. Started by hand from the
 # Actions tab; not yet run, so expect to adjust it on first use. The macOS app
 # is built and published by release.yml.
-name: Build Windows installers
+name: Build Windows installer
 
 on:
   workflow_dispatch:
@@ -12,9 +12,6 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    strategy:
-      matrix:
-        flavour: ["", "-Cuda"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,8 +23,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: ./packaging/fetch_speaker_model.sh
       - run: choco install innosetup --no-progress -y
-      - run: powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 ${{ matrix.flavour }}
+      - run: powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
       - uses: actions/upload-artifact@v7
         with:
-          name: windows${{ matrix.flavour }}
+          name: windows
           path: dist/*-setup.exe

@@ -120,6 +120,22 @@ open(os.path.join(target, "weights.bin"), "wb").write(b"0")
             fakes.download(spec)
         assert fakes.find(spec) is None
 
+    def test_the_worker_stops_when_the_app_is_gone(self):
+        code = (
+            "import threading, time\n"
+            "from speech_pipeline import download\n"
+            "def report():\n"
+            "    while True:\n"
+            "        download._emit(event='progress')\n"
+            "        time.sleep(0.05)\n"
+            "threading.Thread(target=report, daemon=True).start()\n"
+            "time.sleep(60)  # the download itself\n"
+        )
+        worker = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+        assert json.loads(worker.stdout.readline()) == {"event": "progress"}
+        worker.stdout.close()  # what the system does when the app ends, however it ends
+        assert worker.wait(timeout=20) == 1
+
     def test_a_download_with_missing_files_is_not_accepted(self, fakes, monkeypatch):
         spec = catalog.get("fake-asr")
         fakes.remove(spec)

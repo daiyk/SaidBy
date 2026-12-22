@@ -1,6 +1,7 @@
 """Check that the source is ready to be released under a tag, and print its notes.
 
     python packaging/release.py v0.3.0
+    python packaging/release.py --version     only the version in the code
 
 The tag, the version in the code and in pyproject.toml, and the newest entry of
 CHANGELOG.md have to agree. The notes go to standard output; GitHub and the
@@ -60,7 +61,10 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        print(release_notes(sys.argv[1]))
+        if sys.argv[1] == "--version":
+            print(code_version())
+        else:
+            print(release_notes(sys.argv[1]))
     except ReleaseError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

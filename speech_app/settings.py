@@ -39,6 +39,9 @@ class Settings:
     # its engine still calls the feature experimental, so it is opt-in.
     whisper_apple_gpu: bool = False
 
+    # The user answered the offer of the NVIDIA add-on; do not ask again
+    nvidia_offer_dismissed: bool = False
+
     # Only used to download models whose terms must be accepted on Hugging Face
     huggingface_token: str = ""
 

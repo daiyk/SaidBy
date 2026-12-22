@@ -361,6 +361,8 @@ mark { background: #ffe58a; color: #1b1c20; border-radius: 3px; padding: 0 1px; 
 .setting { display: flex; align-items: center; gap: 16px; padding: 11px 0; border-top: 1px solid var(--border); }
 .setting:first-of-type { border-top: 0; }
 .setting .grow { flex: 1; min-width: 0; }
+.setting .grow small.bad, .panel > p.bad { color: var(--bad); }
+.offer { max-width: none; padding: 8px 20px; margin-bottom: 22px; }
 .setting .grow small { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .setting select, .setting input[type="text"], .setting input[type="password"] { width: 220px; }
 .switch { position: relative; width: 40px; height: 23px; flex: none; }

@@ -6,12 +6,14 @@ and a command line and Python API underneath it.
 
 - **No terminal needed.** Choose files, pick a model, press a button, save the result.
 - **Nothing else to install.** No FFmpeg, no Python setup for people using the installer.
-- **Offline and private.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is only used when you ask for it: to download a model, or to check for a new version.
+- **Offline and private.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is only used when you ask for it: to download a model or the NVIDIA add-on, or to check for a new version.
 - **Models are interchangeable.** Whisper, Cohere Transcribe 2, pyannote and NVIDIA Nemotron can be mixed freely, and new ones are added in one place.
 
 ## The desktop app
 
 On an Apple Silicon Mac, download the `.dmg` from the [releases](https://github.com/daiyk/Speech-Speaker-Recognition/releases) and drag the app onto Applications. The app is not notarized by Apple: if macOS blocks the first start and you trust the download, choose *System Settings > Privacy & Security > Open Anyway*. Later versions install from inside the app: *About > Check for updates*.
+
+On Windows 10 and 11 there is one installer for every PC with an Intel or AMD processor. It needs no administrator rights. There is no download of it yet; build it as described in the next link. Windows may show "Windows protected your PC" because the installer is not signed: choose *More info > Run anyway*.
 
 [packaging/README.md](packaging/README.md) describes how to build an installer yourself and how to publish a release. To run the app from the source:
 
@@ -30,6 +32,14 @@ uv run speech-app
 Finished transcripts stay in the app until you remove them. Settings let you save a file automatically when a transcript is done, and on Apple Silicon Macs switch on the (still experimental) Apple GPU mode for Whisper, which is several times faster.
 
 If no native window can be opened (some Linux desktops), the same interface opens in the web browser instead; `uv run speech-app --browser` asks for that directly.
+
+### NVIDIA cards on Windows
+
+The installer contains everything for running on the processor. If the PC has a suitable NVIDIA card, the app offers an add-on that makes transcripts many times faster: one click, a 2.6 GB download from PyTorch, and a restart. It takes 4.1 GB on disk, survives updates of the app, and can be added or removed at any time under *Settings > NVIDIA graphics card*. If it ever fails to load, the app uses the processor and says why.
+
+- **Works with** cards from the GTX 900 series to the RTX 40 series that have at least 6 GB of memory, with driver 528.33 or newer.
+- **Does not work with** the RTX 50 series yet: the CUDA 12.6 build of PyTorch does not support it, and Whisper's engine cannot use the newer builds.
+- Uninstalling the app keeps your transcripts, models and the add-on in `%LOCALAPPDATA%\SpeechSpeakerRecognition`. Remove the add-on in the settings first, or delete that folder, to get the space back.
 
 ## Models
 
@@ -56,7 +66,8 @@ A model already in this computer's Hugging Face cache is found and reused instea
 
 - `speech_pipeline` switches off the usage tracking of pyannote.audio and ONNX Runtime, and puts Hugging Face's libraries in offline mode, before any of them is loaded.
 - Models are only ever read from folders on disk. The pipeline never downloads anything.
-- Downloads happen in a separate helper process, started only by the *Download* button or `speech-pipeline models download`.
+- Downloads happen in a separate helper process, started only by the *Download* button or `speech-pipeline models download`. It stops when the app is closed.
+- The NVIDIA add-on comes from PyTorch's own server, also only on request, and is used only if its SHA-256 matches the one built into the app. Looking for a card sends nothing anywhere.
 - The app looks for a new version only when you press *Check for updates*. That asks GitHub for this project's release feed and sends no information about you or your files. An update is only installed if it carries this project's signature.
 - The app's interface is served to its own window from `127.0.0.1` and is protected by a random key created at each start; it loads nothing from the internet.
 
@@ -131,6 +142,8 @@ speech_app/               the desktop app
   core.py                 file queue, jobs, results, model downloads, settings
   server.py               local server behind the window
   updates.py              in-app updates of the macOS app (Sparkle)
+  nvidia.py               finds an NVIDIA card and loads the add-on on Windows
+  nvidia_install.py       downloads, checks and unpacks the add-on, in its own process
   keep_awake.py           no sleep and no macOS App Nap while a job runs
   web/                    the interface (plain HTML, CSS and JavaScript)
 packaging/                installer builds and releases
@@ -168,9 +181,10 @@ The tests need no model, no internet and no FFmpeg: they build tiny media files 
 - Tried on an Apple M5 Max: the interface (driven in a web browser), decoding of every listed format, Whisper (tiny and large-v3, processor and Apple GPU), in-app download, and the packaged macOS app and its disk image.
 - pyannote community-1 with its real weights and Whisper large-v3 on a 2:49 two-person radio interview.
 - The MAXQDA, ATLAS.ti and NVivo files follow those programs' import documentation; they have **not** been imported into the programs themselves.
-- The native window opens and loads the interface, but its file chooser and drag and drop have **not** been clicked through yet.
-- The Cohere and Nemotron adapters were run with randomly initialised weights, which checks the code paths but not accuracy. They have **not** been run with the real models yet.
-- Windows, Linux and NVIDIA cards: not tried yet.
+- On Windows 11 with an RTX 4090 Laptop GPU: the installer, the native window with its file chooser and drag and drop, a model download, the NVIDIA add-on, and transcripts with speakers on the processor and on the card (Whisper tiny and large-v3 turbo with pyannote and Nemotron, on a synthetic conversation of two voices).
+- On macOS the native window opens and loads the interface, but its file chooser and drag and drop have **not** been clicked through yet.
+- The Cohere adapter was run with randomly initialised weights, which checks the code paths but not accuracy. It has **not** been run with the real model yet.
+- Linux, Windows 10 and other NVIDIA cards: not tried yet.
 
 ## Coming from version 0.1
 

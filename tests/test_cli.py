@@ -1,5 +1,8 @@
 """The command line, driven with stand-in models."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -123,3 +126,13 @@ def test_download_and_remove(run, fakes):
 
     assert "Removed Fake Asr" in run("models", "remove", "fake-asr").output
     assert "is not installed" in run("models", "remove", "fake-asr").output
+
+
+def test_output_to_a_file_with_an_old_code_page():
+    """Redirected output on Windows cannot show the emoji and must not fail."""
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    result = subprocess.run(
+        [sys.executable, "-m", "speech_pipeline.cli", "setup"], env=env, capture_output=True, timeout=120
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert b"Speech Pipeline Setup Guide" in result.stdout

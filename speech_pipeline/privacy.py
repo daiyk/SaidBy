@@ -9,7 +9,8 @@ calls it as the first statement of its ``__init__``.
 The only code here allowed online is the download worker
 (``speech_pipeline.download``), which runs in its own process with
 ``SPEECH_PIPELINE_ONLINE=1`` and only when the user asks for a model. The
-desktop app adds one more, also on request: ``speech_app.updates``.
+desktop app adds two more, also on request: ``speech_app.updates`` and
+``speech_app.nvidia_install``.
 """
 
 import os

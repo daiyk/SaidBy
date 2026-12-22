@@ -26,7 +26,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from . import catalog, privacy
 from .catalog import ModelSpec
@@ -209,57 +209,16 @@ class ModelStore:
         else:
             env.pop("HF_TOKEN", None)
             env.pop("HUGGING_FACE_HUB_TOKEN", None)
-        process = subprocess.Popen(
-            worker_command(spec.id, target),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        stderr_tail: List[str] = []
 
-        def drain_stderr() -> None:
-            assert process.stderr is not None
-            for line in process.stderr:
-                stderr_tail.append(line.rstrip())
-                del stderr_tail[:-20]
-
-        threading.Thread(target=drain_stderr, daemon=True).start()
-
-        watcher = None
-        if cancel is not None:
-
-            def watch() -> None:
-                while process.poll() is None:
-                    if cancel.wait(0.2):
-                        process.terminate()
-                        return
-
-            watcher = threading.Thread(target=watch, daemon=True)
-            watcher.start()
-
-        error: Optional[str] = None
-        assert process.stdout is not None
-        for line in process.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
+        def on_event(event: Dict[str, Any]) -> None:
             if event.get("event") == "progress" and progress is not None:
                 progress(int(event.get("done", 0)), int(event.get("total", 0)))
-            elif event.get("event") == "error":
-                error = str(event.get("message", "unknown error"))
-        code = process.wait()
 
+        error = run_worker(worker_command(spec.id, target), env, on_event, cancel)
         if cancel is not None and cancel.is_set():
             raise DownloadCancelled(f"The download of {spec.name} was cancelled.")
-        if code != 0 or error:
-            detail = error or (stderr_tail[-1] if stderr_tail else f"exit code {code}")
-            raise DownloadError(_friendly_download_error(spec, detail))
+        if error:
+            raise DownloadError(_friendly_download_error(spec, error))
         if not _has_files(target, spec.required):
             raise DownloadError(
                 f"The download of {spec.name} finished but files are missing. Try again."
@@ -268,6 +227,67 @@ class ModelStore:
             json.dumps({"id": spec.id, "repo": spec.repo}), encoding="utf-8"
         )
         return target
+
+
+def run_worker(
+    command: List[str],
+    env: Mapping[str, str],
+    on_event: Callable[[Dict[str, Any]], None],
+    cancel: Optional[threading.Event] = None,
+) -> Optional[str]:
+    """Run a worker process to its end and pass on the events it prints.
+
+    A worker prints one JSON object per line. Setting ``cancel`` stops the
+    process. Returns what went wrong, or None when the worker succeeded.
+    """
+    process = subprocess.Popen(
+        command,
+        env=dict(env),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    stderr_tail: List[str] = []
+
+    def drain_stderr() -> None:
+        assert process.stderr is not None
+        for line in process.stderr:
+            stderr_tail.append(line.rstrip())
+            del stderr_tail[:-20]
+
+    threading.Thread(target=drain_stderr, daemon=True).start()
+
+    if cancel is not None:
+
+        def watch() -> None:
+            while process.poll() is None:
+                if cancel.wait(0.2):
+                    process.terminate()
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
+
+    error: Optional[str] = None
+    assert process.stdout is not None
+    for line in process.stdout:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("event") == "error":
+            error = str(event.get("message", "unknown error"))
+        else:
+            on_event(event)
+    code = process.wait()
+    if code != 0 and not error:
+        error = stderr_tail[-1] if stderr_tail else f"exit code {code}"
+    return error
 
 
 def worker_command(model_id: str, target: Path) -> List[str]:

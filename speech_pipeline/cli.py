@@ -380,6 +380,10 @@ def setup() -> None:
 
 def main() -> None:
     """Entry point for the CLI."""
+    # Windows gives redirected output an old code page, which has no emoji.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     cli()
 
 

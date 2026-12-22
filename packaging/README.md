@@ -8,12 +8,16 @@ one.
 | Platform | Command | Result |
 |---|---|---|
 | macOS (Apple Silicon) | `./packaging/build_macos.sh` | `dist/…-macos-arm64.dmg` |
-| Windows, CPU | `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1` | `dist\…-windows-setup.exe` |
-| Windows, NVIDIA | the same with `-Cuda` | `dist\…-windows-nvidia-setup.exe` |
+| Windows | `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1` | `dist\…-windows-setup.exe` |
 
 Each build runs on its own platform: a Windows installer cannot be built on a
 Mac. On GitHub, `release.yml` builds and publishes the macOS app (see below), and
-`build-installers.yml` builds the Windows installers when started by hand.
+`build-installers.yml` builds the Windows installer when started by hand.
+
+The Windows build needs [uv](https://docs.astral.sh/uv/),
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) and the speaker model (see
+"Shipping models inside the app"). It takes about ten minutes. The installer has
+processor-only PyTorch and is for every PC; the app fetches the NVIDIA build itself.
 
 ## Publishing a release
 
@@ -58,6 +62,29 @@ the latest release, so every release needs that file next to its disk image.
 Automatic checks are off: the app goes online only when someone presses the
 button. Each update downloads the whole disk image.
 
+## The NVIDIA add-on
+
+The add-on is PyTorch's own CUDA package for Windows, downloaded by the app from
+PyTorch's server, so there is nothing to host. `nvidia_addon.py` runs during the
+build and writes `build/nvidia_addon.json` into the app: the address and SHA-256
+from `uv.lock`, the sizes, and which cards and drivers fit. The app puts the unpacked
+folder first on Python's path before anything imports torch; the processor-only
+torch inside the app stays where it is and is used whenever the add-on is not.
+
+It lives in `%LOCALAPPDATA%\SpeechSpeakerRecognition\nvidia-add-on`, in a folder
+named after the versions of PyTorch and Python. When an update of the app changes
+either, the old folder is ignored and the app offers the new add-on.
+
+**When PyTorch changes in `pyproject.toml`**, run `uv lock` and build. If the CUDA
+build changes too (now `cu126`), the build stops until its requirements are added to
+`CUDA_BUILDS` in `nvidia_addon.py`. CTranslate2, which runs Whisper, brings no CUDA
+libraries and uses those of the add-on, so both need the same major CUDA version.
+CTranslate2 4.9 needs CUDA 12. PyTorch 2.14.1 supports the RTX 50 series only in its
+CUDA 13 builds, so the add-on does not cover those cards yet.
+
+`pyproject.toml` declares the `cuda` extra and the `packaging` group as conflicting.
+Without that, `uv.lock` gives the installer build the 2.6 GB CUDA package as well.
+
 ## What has been tried
 
 * macOS: the app bundle (973 MB) and the disk image (368 MB) were built on
@@ -70,9 +97,20 @@ button. Each update downloads the whole disk image.
   changed after signing was refused. The GitHub workflow has not run yet.
 * Not tried on macOS: installing from the disk image by hand, and clicking
   through the native window (file chooser, drag and drop).
-* Windows and Linux: the scripts are written but have **not** been run yet.
-  Expect to fix small things on the first build.
-  The plan for Windows and NVIDIA cards is in `specs/windows-nvidia.md`.
+* Windows: the installer (290 MB, 1 GB installed) was built and used on Windows 11
+  with an RTX 4090 Laptop GPU. Tried in the installed app: the window, the file
+  chooser with one file, dropping files and a folder (sent by a script, not dragged
+  from Explorer by hand), a model download, transcripts with speakers, closing during
+  a job and a download, installing over an older copy, and uninstalling, which keeps
+  the user's data.
+* NVIDIA add-on, also in the installed app: offer, installation, restart, use by both
+  models, removal. 3:13 minutes of speech with Whisper large-v3 turbo and pyannote
+  took 165 s on the processor and 8 s on the card (16 to 55 s the first time after a
+  start). Run from the source, a cancelled and a damaged download and three kinds of
+  broken add-on left a working app. A full disk was only simulated in the tests.
+* Not tried on Windows: the GitHub workflow, Windows 10, a PC that really has no
+  NVIDIA card (the card was hidden from the driver instead), and any other card.
+* Linux: the scripts are written but have **not** been run yet.
 
 ## Shipping models inside the app
 

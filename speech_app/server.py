@@ -221,6 +221,13 @@ class Server:
             core.check_for_updates()
             return {"ok": True}
 
+        def simple_action(action: Callable[[], None]) -> Callable[..., Any]:
+            def run(handler: "Handler", query: Any) -> Any:
+                action()
+                return {"ok": True}
+
+            return run
+
         def get_notices(handler: "Handler", query: Any) -> Any:
             return {"text": core.notices()}
 
@@ -252,6 +259,11 @@ class Server:
             ("POST", re.compile(r"/api/reveal"), post_reveal),
             ("POST", re.compile(r"/api/open-link"), post_open_link),
             ("POST", re.compile(r"/api/updates/check"), post_check_updates),
+            ("POST", re.compile(r"/api/nvidia/install"), simple_action(core.install_nvidia)),
+            ("POST", re.compile(r"/api/nvidia/cancel"), simple_action(core.nvidia.cancel)),
+            ("POST", re.compile(r"/api/nvidia/dismiss"), simple_action(core.dismiss_nvidia)),
+            ("DELETE", re.compile(r"/api/nvidia"), simple_action(core.remove_nvidia)),
+            ("POST", re.compile(r"/api/restart"), simple_action(core.restart)),
             ("GET", re.compile(r"/api/notices"), get_notices),
         ]
 

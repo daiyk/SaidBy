@@ -2,10 +2,7 @@
 ; It installs per user, so no administrator rights are needed.
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
-#endif
-#ifndef Flavour
-  #define Flavour ""
+  #error Pass the version with /DAppVersion=1.2.3
 #endif
 #define AppName "Speech Speaker Recognition"
 
@@ -13,15 +10,19 @@
 AppId={{6C1B7B0C-6E0B-4B0A-9E55-5A7C2B9A4D11}
 AppName={#AppName}
 AppVersion={#AppVersion}
+; Held by the running app (speech_app/__main__.py): it has to be closed first.
+AppMutex=SpeechSpeakerRecognition
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=Speech-Speaker-Recognition-{#AppVersion}-windows{#Flavour}-setup
+OutputBaseFilename=Speech-Speaker-Recognition-{#AppVersion}-windows-setup
 SetupIconFile=..\build\icon.ico
 UninstallDisplayIcon={app}\{#AppName}.exe
 Compression=lzma2
 SolidCompression=yes
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=4
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
@@ -30,6 +31,11 @@ LicenseFile=..\LICENSE
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[InstallDelete]
+; An update must not leave libraries of the previous version behind. The user's
+; files are elsewhere, in %LOCALAPPDATA%\SpeechSpeakerRecognition.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\{#AppName}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

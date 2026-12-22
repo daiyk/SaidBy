@@ -107,7 +107,11 @@ class WhisperTranscriber(Transcriber):
 
         self._on_cpu_instead = False
         if self.device == "cuda":
-            self._model = open_model("cuda", "float16")
+            # Cards older than the RTX and GTX 16 series cannot run float16.
+            import ctranslate2
+
+            types = ctranslate2.get_supported_compute_types("cuda")
+            self._model = open_model("cuda", "float16" if "float16" in types else "float32")
             return
         if self.device == "mps" and self.options.get("apple_gpu"):
             try:

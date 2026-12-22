@@ -35,6 +35,14 @@ def bundled_model_dirs() -> List[Path]:
     return [path for path in candidates if path.is_dir()]
 
 
+def nvidia_info_file() -> Path:
+    """Describes the NVIDIA add-on of this version, if it has one."""
+    name = "nvidia_addon.json"  # written by packaging/nvidia_addon.py
+    if getattr(sys, "frozen", False):
+        return resource_dir() / name
+    return Path(__file__).resolve().parent.parent / "build" / name
+
+
 def data_dir() -> Path:
     """Per-user folder for settings, history and downloaded models."""
     override = os.environ.get(DATA_DIR_ENV)
@@ -54,6 +62,10 @@ def data_dir() -> Path:
 
 def models_dir() -> Path:
     return data_dir() / "models"
+
+
+def nvidia_dir() -> Path:
+    return data_dir() / "nvidia-add-on"
 
 
 def history_dir() -> Path:

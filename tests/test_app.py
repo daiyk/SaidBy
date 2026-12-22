@@ -18,6 +18,8 @@ OPTIONS = {"mode": "diarize", "asr_model": "fake-asr", "diarization_model": "fak
 @pytest.fixture
 def core(fakes, monkeypatch, tmp_path):
     monkeypatch.setenv("SPEECH_APP_DATA_DIR", str(tmp_path / "data"))
+    # Whatever card this computer has must not change the tests.
+    monkeypatch.setattr("speech_app.paths.nvidia_info_file", lambda: tmp_path / "none.json")
     from speech_app.core import AppCore
 
     app = AppCore()
@@ -231,6 +233,9 @@ class TestKeepAwake:
         monkeypatch.setattr("speech_app.core.keep_awake", spy)
         assert events == []
         run_one(core, wav)
+        deadline = time.time() + 5  # the job is reported as done a moment earlier
+        while len(events) < 2 and time.time() < deadline:
+            time.sleep(0.01)
         assert events == ["hold", "release after 1 model load"]
 
     def test_a_missing_system_service_does_not_stop_the_work(self, monkeypatch):
@@ -484,6 +489,15 @@ class TestServer:
         assert self.request(server, "DELETE", f"/api/jobs/{job['id']}")[0].status == 200
         assert self.request(server, "GET", f"/api/jobs/{job['id']}/result")[0].status == 400
         assert self.request(server, "GET", "/api/nope")[0].status == 404
+
+    def test_the_nvidia_add_on_where_there_is_none(self, server):
+        _, data = self.request(server, "GET", "/api/state")
+        assert json.loads(data)["nvidia"] is None
+        response, data = self.request(server, "POST", "/api/nvidia/install")
+        assert response.status == 400 and "cannot be installed" in json.loads(data)["error"]
+        assert self.request(server, "POST", "/api/nvidia/dismiss")[0].status == 200
+        response, data = self.request(server, "POST", "/api/restart")
+        assert response.status == 400 and "open it again" in json.loads(data)["error"]
 
     def test_upload_for_browser_use(self, server, core, wav):
         connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)

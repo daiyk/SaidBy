@@ -50,7 +50,7 @@ from speech_pipeline.store import (
     store_summary,
 )
 
-from . import APP_NAME, paths, updates
+from . import APP_NAME, nvidia, paths, updates
 from . import settings as settings_module
 from .keep_awake import keep_awake
 
@@ -183,9 +183,17 @@ class AppCore:
         self.store = ModelStore(
             models_dir=paths.models_dir(), bundled_dirs=paths.bundled_model_dirs()
         )
+        # Restarts the app; set once the app window runs.
+        self.restarter: Optional[Callable[[], None]] = None
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
         self._rev = 1
+        self.nvidia = nvidia.Addon(
+            paths.nvidia_dir(), nvidia.load_info(paths.nvidia_info_file()), self._notify
+        )
+        # Set once it is decided which PyTorch this run uses. Nothing may
+        # import torch before that.
+        self._torch_chosen = threading.Event()
         self._staged: List[Dict[str, Any]] = []
         self._jobs: Dict[str, Job] = {}
         self._downloads: Dict[str, Download] = {}
@@ -227,12 +235,14 @@ class AppCore:
                     "platform": sys.platform,
                     "native_dialogs": self.dialogs is not None,
                     "can_update": self.updater is not None,
+                    "can_restart": self.restarter is not None,
                     "models_dir": str(self.store.models_dir),
                     "data_dir": str(paths.data_dir()),
                 },
                 "settings": self.settings.public(),
                 "selection": self._selection(models),
                 "devices": self._devices,
+                "nvidia": self.nvidia.public(self.settings.nvidia_offer_dismissed),
                 "models": models,
                 "staged": list(self._staged),
                 "jobs": [job.public() for job in reversed(list(self._jobs.values()))],
@@ -274,6 +284,12 @@ class AppCore:
         }
 
     def _detect_devices(self) -> None:
+        try:
+            self.nvidia.prepare()
+        except Exception:  # the built-in PyTorch still works
+            logger.exception("The NVIDIA add-on is unavailable")
+        self._torch_chosen.set()
+        self._notify()
         try:
             from speech_pipeline.devices import available_devices
 
@@ -623,6 +639,7 @@ class AppCore:
         if not source.is_file():
             raise UserError("The file is no longer where it was.")
 
+        self._torch_chosen.wait()
         pipeline = self._pipeline_for(options)
         pipeline.load(report)
         if cancelled():
@@ -927,8 +944,10 @@ class AppCore:
     def busy(self) -> bool:
         """Whether quitting now would interrupt a transcription or a download."""
         with self._lock:
-            return any(job.status in (QUEUED, RUNNING) for job in self._jobs.values()) or any(
-                download.state == "downloading" for download in self._downloads.values()
+            return (
+                any(job.status in (QUEUED, RUNNING) for job in self._jobs.values())
+                or any(download.state == "downloading" for download in self._downloads.values())
+                or self.nvidia.installing
             )
 
     def check_for_updates(self) -> None:
@@ -940,6 +959,29 @@ class AppCore:
             raise UserError("Wait for the current items to finish, then check for updates.")
         else:
             self.updater.check()
+
+    # -- the NVIDIA add-on ----------------------------------------------------------
+
+    def install_nvidia(self) -> None:
+        if not self.nvidia.install():
+            raise UserError("The NVIDIA add-on cannot be installed now.")
+
+    def dismiss_nvidia(self) -> None:
+        self.update_settings({"nvidia_offer_dismissed": True})
+
+    def remove_nvidia(self) -> None:
+        try:
+            self.nvidia.remove()
+        except OSError as exc:
+            raise UserError(f"Could not delete the add-on: {exc.strerror or exc}") from exc
+        self.dismiss_nvidia()  # whoever removes it does not want to be asked again
+
+    def restart(self) -> None:
+        if self.restarter is None:
+            raise UserError("Close the app and open it again.")
+        if self.busy():
+            raise UserError("Wait for the current items to finish, then restart the app.")
+        self.restarter()
 
     # -- the system -------------------------------------------------------------
 

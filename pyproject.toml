@@ -33,8 +33,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# NVIDIA build of torch for Windows and Linux (about 2.6 GB). Without it Windows
-# gets the CPU build from PyPI. macOS always uses the PyPI build.
+# NVIDIA build of torch for Windows and Linux (about 2.6 GB), to run from the
+# source on a graphics card. Without it Windows gets the processor-only build from
+# PyPI. macOS always uses the PyPI build. The packaged Windows app downloads the
+# same file as an add-on; packaging/nvidia_addon.py reads its address from uv.lock.
 cuda = ["torch==2.14.1", "torchaudio==2.11.*"]
 
 [tool.uv]
@@ -43,6 +45,10 @@ environments = [
     "sys_platform == 'win32' and platform_machine == 'AMD64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+
+# Without a declared conflict uv locks a single torch per platform, and Windows would
+# get the NVIDIA build even without the extra. The installer never contains it.
+conflicts = [[{ extra = "cuda" }, { group = "packaging" }]]
 
 [tool.uv.sources]
 torch = [

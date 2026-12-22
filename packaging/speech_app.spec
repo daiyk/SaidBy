@@ -86,6 +86,13 @@ datas += [
 licenses = ROOT / "build" / "THIRD_PARTY_NOTICES.md"
 if licenses.is_file():
     datas[-1] = (str(licenses), "speech_app")
+# Which NVIDIA package belongs to this app, written by packaging/nvidia_addon.py.
+# The app itself contains the processor-only torch. The add-on works without any
+# change here: its folder goes first on the import path, before the packaged
+# torch (speech_app/nvidia.py).
+addon = ROOT / "build" / "nvidia_addon.json"
+if sys.platform == "win32" and addon.is_file():
+    datas.append((str(addon), "speech_app"))
 # Models to ship inside the app, prepared by packaging/bundle_models.py.
 bundled = ROOT / "build" / "bundled_models"
 if bundled.is_dir() and any(bundled.iterdir()):
@@ -107,6 +114,7 @@ analysis = Analysis(
         # Pulled in by the libraries above for features the app never uses.
         "tkinter", "matplotlib", "IPython", "notebook", "jupyter", "pytest",
         "tensorboard", "tensorflow", "jax", "flax", "torchvision", "datasets",
+        "mypy",
     ],
     noarchive=False,
 )

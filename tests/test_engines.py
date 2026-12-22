@@ -234,6 +234,7 @@ class TestWhisperAdapter:
     )
     def test_device_and_precision(self, tmp_path, device, options, expected):
         with patch("faster_whisper.WhisperModel") as model_class, \
+                patch("ctranslate2.get_supported_compute_types", return_value={"float16", "float32"}), \
                 patch("onnxruntime.disable_telemetry_events") as no_tracking:
             engine = self._engine(tmp_path, device, options)
             engine.load()
@@ -243,6 +244,12 @@ class TestWhisperAdapter:
         assert model_class.call_args.args == (str(tmp_path),)
         assert model_class.call_args.kwargs["local_files_only"] is True
         assert bool(engine.device_note) == (device == "mps" and not options)
+
+    def test_an_older_nvidia_card_gets_a_precision_it_can_run(self, tmp_path):
+        with patch("faster_whisper.WhisperModel") as model_class, \
+                patch("ctranslate2.get_supported_compute_types", return_value={"float32", "int8"}):
+            self._engine(tmp_path, "cuda").load()
+        assert model_class.call_args.kwargs["compute_type"] == "float32"
 
     def test_threads_follow_the_processor(self, monkeypatch, tmp_path):
         from speech_pipeline.engines import faster_whisper_asr as adapter

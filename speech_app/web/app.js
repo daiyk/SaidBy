@@ -385,8 +385,92 @@ function renderWelcome(state) {
   </div>`);
 }
 
+// ---------------------------------------------------------------------------
+// The NVIDIA add-on (Windows)
+// ---------------------------------------------------------------------------
+
+const NVIDIA_STAGES = { verify: 'Checking the download', unpack: 'Unpacking', test: 'Trying it out' };
+
+function nvidiaProgress(n) {
+  const percent = n.total ? (n.done / n.total) * 100 : 0;
+  const text = NVIDIA_STAGES[n.stage]
+    ? `${NVIDIA_STAGES[n.stage]}…`
+    : n.done ? `${fmtBytes(n.done)} of ${fmtBytes(n.total)}` : 'Starting…';
+  return `<div class="grow"><div class="progress${percent ? '' : ' waiting'}"><i style="width:${percent}%"></i></div>
+    <small>${text}</small></div>
+    ${n.stage === 'test' ? '' : '<button class="btn small" data-nvidia="cancel">Cancel</button>'}`;
+}
+
+const restartButton = (state) => (state.app.can_restart
+  ? '<button class="btn primary small" data-nvidia="restart">Restart now</button>' : '');
+
+// Asked once on the Transcribe page. Afterwards only what needs an answer shows up there.
+function renderNvidiaOffer(state) {
+  const n = state.nvidia;
+  const element = $('#nvidia-offer');
+  let body = '';
+  if (n && n.state === 'installing') {
+    body = `<div class="setting"><div class="grow"><strong>Installing the NVIDIA add-on</strong><small>You can keep working meanwhile.</small></div></div>
+      <div class="setting">${nvidiaProgress(n)}</div>`;
+  } else if (n && n.state === 'ready') {
+    body = `<div class="setting"><div class="grow"><strong>The NVIDIA add-on is installed</strong><small>${state.app.can_restart ? 'It is used after a restart.' : 'Close the app and open it again to use it.'}</small></div>${restartButton(state)}</div>`;
+  } else if (n && n.state === 'failed') {
+    body = `<div class="setting"><div class="grow"><strong>Your NVIDIA card is not used</strong><small>${esc(n.problem)} The app runs on the processor instead.</small></div><button class="btn small" data-nav="settings">Settings</button></div>`;
+  } else if (n && n.error) {
+    body = `<div class="setting"><div class="grow"><strong>The NVIDIA add-on was not installed</strong><small class="bad">${esc(n.error)}</small></div>
+      <button class="btn quiet small" data-nvidia="cancel">Close</button><button class="btn small" data-nvidia="install">Try again</button></div>`;
+  } else if (n && n.offer) {
+    body = `<div class="setting"><div class="grow"><strong>Transcribe faster with your ${esc(n.card)}</strong>
+      <small>A free add-on lets the app use the card. It is a ${fmtBytes(n.download_bytes)} download from PyTorch and takes ${fmtBytes(n.disk_bytes)} of disk space. You can also add it later in the settings.</small></div>
+      <button class="btn quiet small" data-nvidia="dismiss">No, thanks</button><button class="btn primary small" data-nvidia="install">${icon('download', 'small')}Get the add-on</button></div>`;
+  }
+  element.hidden = !body;
+  setHTML(element, body ? `<div class="card panel offer">${body}</div>` : '');
+}
+
+function nvidiaPanel(state) {
+  const n = state.nvidia;
+  if (!n) return '';
+  const remove = '<button class="btn quiet small danger" data-nvidia="remove">Remove</button>';
+  const row = (title, text, buttons = '') => (
+    `<div class="setting"><div class="grow"><strong>${esc(title)}</strong><small>${esc(text)}</small></div>${buttons}</div>`
+  );
+  const size = `${fmtBytes(n.disk_bytes)} on disk`;
+  let body;
+  if (n.state === 'installing') body = `<div class="setting">${nvidiaProgress(n)}</div>`;
+  else if (n.state === 'active') body = row('The add-on is in use', `${n.card} · ${size}`, remove);
+  else if (n.state === 'ready') body = row('The add-on is installed', `Restart the app to use it · ${size}`, remove + restartButton(state));
+  else if (n.state === 'failed') body = row('The add-on is not used', `${n.problem} The app runs on the processor instead.`, remove);
+  else if (n.state === 'removing') body = row('The add-on is removed', 'Its files are deleted when the app is opened the next time.', restartButton(state));
+  else if (n.can_install) {
+    body = row('Use your NVIDIA card', `${n.card} · ${fmtBytes(n.download_bytes)} download, ${size}`,
+      `<button class="btn primary small" data-nvidia="install">${icon('download', 'small')}Get the add-on</button>`);
+  } else body = row('The add-on is not available', n.problem || 'No NVIDIA graphics card was found.');
+  const error = n.error ? `<p class="bad">${esc(n.error)}</p>` : '';
+  const leftover = n.leftover_bytes && !['installing', 'removing'].includes(n.state)
+    ? row('Unfinished or older files', `${fmtBytes(n.leftover_bytes)} on disk. An unfinished download continues where it stopped.`,
+      n.state === 'none' ? '<button class="btn quiet small danger" data-nvidia="remove">Delete</button>' : '') : '';
+  return `<div class="card panel">
+    <h2>NVIDIA graphics card</h2>
+    <p>An optional add-on makes transcripts several times faster. It is PyTorch's version for NVIDIA cards, downloaded from its makers.</p>
+    ${error}${body}${leftover}
+  </div>`;
+}
+
+function nvidiaAction(action) {
+  if (action === 'restart') attempt(api('POST', '/api/restart'));
+  else if (action === 'remove') {
+    const n = ui.server.nvidia;
+    confirmDialog('Remove the NVIDIA add-on?', 'The app then uses the processor. You can download the add-on again in the settings.', 'Remove',
+      () => attempt(api('DELETE', '/api/nvidia')).then((done) => {
+        if (done && n.state !== 'active') toast('The add-on was removed.');
+      }));
+  } else attempt(api('POST', `/api/nvidia/${action}`));
+}
+
 function renderHome(state) {
   renderWelcome(state);
+  renderNvidiaOffer(state);
   renderOptions(state);
 
   const active = state.jobs.filter((j) => j.status === 'queued' || j.status === 'running').reverse();
@@ -837,6 +921,7 @@ function renderSettings(state) {
       <h2>Speed</h2>
       <div class="setting"><div class="grow"><strong>Run Whisper models on the Apple GPU</strong><small>Several times faster on Apple Silicon Macs. The technology behind it is still marked experimental: switch it off if a transcript looks wrong.</small></div>${toggle('whisper_apple_gpu', s.whisper_apple_gpu)}</div>
     </div>` : ''}
+    ${nvidiaPanel(state)}
     <div class="card panel">
       <h2>Hugging Face token</h2>
       <p>Only needed to download models that ask you to accept their terms. It is stored on this computer and sent nowhere except Hugging Face, during such a download.</p>
@@ -862,7 +947,7 @@ function renderAbout(state) {
       <h2>${esc(state.app.name)}</h2>
       <p>Version ${esc(state.app.version)}</p>
       <p><button class="btn small" data-check-updates>${state.app.can_update ? 'Check for updates' : 'Open the download page'}</button></p>
-      <p>Everything runs on this computer. Your recordings and transcripts are never uploaded, and the app sends no usage statistics. The internet is only used when you ask for it: to download a model, or to check for a new version.</p>
+      <p>Everything runs on this computer. Your recordings and transcripts are never uploaded, and the app sends no usage statistics. The internet is only used when you ask for it: to download a model or an add-on, or to check for a new version.</p>
     </div>
     <div class="card panel">
       <h2>Credits</h2>
@@ -985,6 +1070,8 @@ document.addEventListener('click', (event) => {
     }
   } else if (on('[data-clear-token]')) {
     attempt(api('POST', '/api/settings', { huggingface_token: '' }));
+  } else if ((target = on('[data-nvidia]'))) {
+    nvidiaAction(target.dataset.nvidia);
   } else if (on('[data-check-updates]')) {
     attempt(api('POST', '/api/updates/check'));
   } else if ((target = on('[data-reveal]'))) {
@@ -1052,6 +1139,8 @@ window.addEventListener('dragleave', () => {
   if (!dragDepth) $('#drag-veil').hidden = true;
 });
 window.addEventListener('dragover', (event) => { if (hasFiles(event)) event.preventDefault(); });
+// In the capture phase: the app window's own drop handler (speech_app/__main__.py)
+// ends the event at the document, and the veil would stay.
 window.addEventListener('drop', (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
@@ -1059,7 +1148,7 @@ window.addEventListener('drop', (event) => {
   $('#drag-veil').hidden = true;
   if (ui.view !== 'home') show('home');
   if (ui.server && !native()) uploadFiles(Array.from(event.dataTransfer.files));
-});
+}, true);
 
 for (const element of $$('[data-icon]')) element.innerHTML = ICONS[element.dataset.icon] || '';
 

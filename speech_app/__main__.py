@@ -4,14 +4,17 @@
     speech-app --browser       the same interface in the default web browser
     speech-app --server        server only (development)
 
-The packaged app also runs the model download worker through this entry
-point, because inside the package there is no separate Python to launch.
+The packaged app also runs its helper processes (model downloads and the NVIDIA
+add-on) through this entry point, because inside the package there is no
+separate Python to launch.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +41,15 @@ def _setup_logging(verbose: bool) -> None:
         handlers=handlers,
         force=True,
     )
+
+
+def _tell_installer() -> None:
+    """Let the Windows installer notice that the app is running (AppMutex)."""
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        import ctypes
+
+        # Never closed: Windows does that when the app ends.
+        ctypes.windll.kernel32.CreateMutexW(None, False, "SpeechSpeakerRecognition")
 
 
 class _WindowDialogs:
@@ -120,6 +132,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         from speech_pipeline.download import main as download_main
 
         return download_main(args[1:])
+    if args[:1] == ["--nvidia-install"]:
+        from .nvidia_install import main as install_main
+
+        return install_main(args[1:])
+    if args[:1] == ["--nvidia-check"]:
+        from .nvidia import check_main
+
+        return check_main(args[1:])
 
     parser = argparse.ArgumentParser(prog="speech-app", description=APP_NAME)
     parser.add_argument("--browser", action="store_true", help="use the web browser, not a window")
@@ -129,6 +149,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--debug", action="store_true", help="verbose logs and web inspector")
     options = parser.parse_args(args)
     _setup_logging(options.debug)
+    _tell_installer()
     log = logging.getLogger(__name__)
 
     from speech_pipeline.audio import MEDIA_EXTENSIONS
@@ -153,14 +174,31 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     server.start()
-    if native:
+    if native and dialogs is not None:
         core.updater = updates.create(core.busy)
-    if native and dialogs is not None and _run_window(core, server, dialogs, options.debug):
-        return 0
+        restart = threading.Event()
+
+        def close_and_restart() -> None:
+            restart.set()
+            dialogs.window.destroy()
+
+        core.restarter = close_and_restart
+        if _run_window(core, server, dialogs, options.debug):
+            if restart.is_set():
+                frozen = getattr(sys, "frozen", False)
+                program = [sys.executable] if frozen else [sys.executable, "-m", "speech_app"]
+                subprocess.Popen([*program, *args])
+            if sys.platform == "win32":
+                # Taking the window's .NET runtime apart takes up to 15 seconds.
+                # Until then the app would count as running, for the installer too.
+                logging.shutdown()
+                os._exit(0)
+            return 0
 
     # No window system (or --browser): fall back to the default web browser.
     core.dialogs = None
     core.updater = None
+    core.restarter = None
     webbrowser.open(server.start_url)
     log.info("The app is open in your web browser. Close this program to quit.")
     try:

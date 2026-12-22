@@ -8,7 +8,8 @@ JSON object per line on standard output:
     {"event": "done"}
     {"event": "error", "message": "..."}
 
-The Hugging Face token, when one is needed, arrives in ``HF_TOKEN``.
+The Hugging Face token, when one is needed, arrives in ``HF_TOKEN``. The worker
+stops when nobody reads its output any more, so it never outlives the app.
 """
 
 from __future__ import annotations
@@ -25,8 +26,13 @@ from typing import List, Optional
 def _emit(**event: object) -> None:
     if sys.stdout is None:  # started without anyone listening
         return
-    sys.stdout.write(json.dumps(event) + "\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(json.dumps(event) + "\n")
+        sys.stdout.flush()
+    except OSError:
+        # The app was closed. Stop at once, from whichever thread this is: a
+        # download must not go on unseen. The next one continues from here.
+        os._exit(1)
 
 
 def _size(folder: Path) -> int:

@@ -85,3 +85,9 @@ coverage.xml
 
 # Jupyter
 .ipynb_checkpoints
+
+# Local research notes
+specs/research/
+
+# Models to ship inside a packaged app (see packaging/README.md)
+bundled_models/

@@ -1,203 +1,228 @@
-"""Main speech recognition and speaker diarization pipeline."""
+"""Main speech recognition and speaker diarization pipeline.
 
+The pipeline decodes a file once, hands the same audio to a speaker model and
+a speech model, and combines their answers. It knows the two engine
+interfaces only (``speech_pipeline.engines``): which models run is decided by
+the configuration, and they can be swapped without touching this file.
+"""
+
+from __future__ import annotations
+
+import gc
 import logging
-import math
-import sys
-import warnings
-from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Callable, Dict, Optional, Union
 
-
-def _mps_available() -> bool:
-    """Return True if PyTorch MPS backend is available."""
-
-    return bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
-
-try:
-    import torch
-    # disable tf32 to suppress pyannote warnings
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = False
-
-    from faster_whisper import WhisperModel, download_model
-    from huggingface_hub import constants as hf_constants
-    # Lightweight data structures only; pyannote.audio (the diarization model
-    # stack) is imported lazily, and only when diarization is enabled.
-    from pyannote.core import Annotation, Segment
-
-    # Filter out repetitive deprecation warnings
-    warnings.filterwarnings("ignore", category=DeprecationWarning) 
-except ImportError as e:
-    raise ImportError(
-        "Required dependencies not installed. Please run: "
-        "uv sync"
-    ) from e
-
+from . import catalog, engines
+from .align import assign_speakers, without_speakers
+from .audio import Audio, decode, validate_clip, validate_media_path
 from .config import Config
-from .models import SpeakerSegment, TranscriptionResult
-from .audio_utils import AudioProcessor
-
+from .devices import resolve_device
+from .engines.base import (
+    TIMES_NONE,
+    TIMES_SEGMENT,
+    TIMES_WORD,
+    Cancelled,
+    Diarization,
+    Diarizer,
+    Engine,
+    RunContext,
+    Transcriber,
+    Transcript,
+)
+from .export import save_diarization, save_result
+from .models import TranscriptionResult
+from .store import ModelStore
 
 logger = logging.getLogger(__name__)
 
+# Stage names passed to progress callbacks.
+STAGE_LOAD = "load"
+STAGE_DECODE = "decode"
+STAGE_DIARIZE = "diarize"
+STAGE_TRANSCRIBE = "transcribe"
+STAGE_FINISH = "finish"
 
-def _whisper_model_source(model_name: str) -> str:
-    """Return the name or local path to pass to ``WhisperModel``.
+ProgressCallback = Callable[[str, float], None]
+CancelCheck = Callable[[], bool]
 
-    Windows users without admin rights or Developer Mode can't create symlinks.
-    huggingface_hub should fall back to copying, but before 2.0 its symlink check
-    races across download threads and can crash with WinError 1314. Downloading
-    to a plain folder never creates symlinks.
-    """
-    if sys.platform != "win32":
-        return model_name
-
-    model_dir = Path(hf_constants.HF_HOME) / "faster-whisper" / model_name
-    logger.info(f"Using Windows model folder: {model_dir}")
-    return download_model(model_name, output_dir=str(model_dir))
+__all__ = ["Cancelled", "SpeechPipeline"]
 
 
 class SpeechPipeline:
     """Speech recognition pipeline with optional timestamps and speaker diarization.
 
     Modes (``config.mode``):
-      * ``transcribe`` - Whisper only, plain-text transcript
-      * ``timestamps`` - Whisper with segment timestamps (SRT/VTT/JSON/TXT)
-      * ``diarize``    - full pipeline: Whisper word timestamps + pyannote speakers
+      * ``transcribe`` - speech model only, plain-text transcript
+      * ``timestamps`` - speech model with segment timestamps (SRT/VTT/JSON/TXT)
+      * ``diarize``    - full pipeline: word timestamps + a speaker model
 
-    The pyannote model and Hugging Face token are only loaded/checked in
+    Models are looked up in the catalogue (``config.asr_model`` and
+    ``config.diarization_model``) and must already be on this computer: the
+    pipeline never downloads anything. The speaker model is only loaded in
     ``diarize`` mode.
     """
-    
+
     def __init__(
         self,
         config: Optional[Config] = None,
-        whisper_model: Optional[str] = None,
-        pyannote_model: Optional[str] = None,
+        asr_model: Optional[str] = None,
+        diarization_model: Optional[str] = None,
         device: Optional[str] = None,
         mode: Optional[str] = None,
+        *,
+        store: Optional[ModelStore] = None,
+        load: bool = True,
+        whisper_model: Optional[str] = None,
+        pyannote_model: Optional[str] = None,
     ):
         """
-        Initialize the speech pipeline.
-        
         Args:
-            config: Configuration object
-            whisper_model: Whisper model name override
-            pyannote_model: Pyannote model name override
-            device: Device to run models on ('cpu', 'cuda', 'mps')
+            config: Configuration object (default: read from the environment)
+            asr_model: Speech model override, a catalogue id such as
+                ``whisper-large-v3`` or ``cohere-transcribe-2``
+            diarization_model: Speaker model override
+            device: 'cpu', 'cuda', 'mps' or None for the best available
             mode: Pipeline mode override ('transcribe', 'timestamps', 'diarize')
+            store: Where models are looked up (default: the standard folders)
+            load: Load the models now; pass False to call ``load()`` later
+            whisper_model, pyannote_model: Older names of the two overrides
         """
         self.config = config or Config.from_env()
+        self.store = store or ModelStore()
+        self._requested_device = device
+        self.device = resolve_device(device)
+        self._transcriber: Optional[Transcriber] = None
+        self._diarizer: Optional[Diarizer] = None
 
-        # Override settings if provided
-        if mode:
-            self.config.mode = mode.lower()
-        if whisper_model:
-            self.config.whisper_model = whisper_model
-        if pyannote_model:
-            self.config.pyannote_model = pyannote_model
+        self.configure(
+            asr_model=asr_model or whisper_model,
+            diarization_model=diarization_model or pyannote_model,
+            mode=mode,
+            load=False,
+        )
+        logger.info("Using device: %s (mode: %s)", self.device, self.config.mode)
+        if load:
+            self.load()
 
-        # Validate configuration
-        self.config.validate()
+    # -- models ---------------------------------------------------------------
 
-        # Set device
-        if device is None:
-            if torch.cuda.is_available():
-                resolved_device = "cuda"
-            elif _mps_available():
-                resolved_device = "mps"
-            else:
-                resolved_device = "cpu"
-        else:
-            resolved_device = device.lower()
-
-        if resolved_device == "cuda" and not torch.cuda.is_available():
-            raise ValueError("CUDA device requested but torch.cuda.is_available() returned False.")
-        if resolved_device == "mps" and not _mps_available():
-            raise ValueError("MPS device requested but torch.backends.mps.is_available() returned False.")
-        if resolved_device not in {"cpu", "cuda", "mps"}:
-            raise ValueError(f"Unsupported device '{resolved_device}'. Choose from 'cpu', 'cuda', or 'mps'.")
-
-        self.device = resolved_device
-        
-        logger.info(f"Using device: {self.device} (mode: {self.config.mode})")
-        
-        # Initialize components
-        self.audio_processor = AudioProcessor(sample_rate=self.config.sample_rate)
-        self.whisper_model: Optional[Any] = None
-        self.diarization_pipeline: Optional[Any] = None
-        
-        # Load models
-        self._load_models()
-    
     @property
     def mode(self) -> str:
         """Active pipeline mode."""
         return self.config.mode
 
-    def _load_models(self) -> None:
-        """Load Whisper, plus pyannote when diarization is enabled."""
-        logger.info("Loading models...")
-        
-        # Load Faster Whisper model
-        try:
-            logger.info(f"Loading Faster Whisper model: {self.config.whisper_model}")
-            # faster-whisper uses different device specification
-            if self.device == "cuda":
-                whisper_device = "cuda"
-                compute_type = "float16"
-            else:
-                whisper_device = "cpu"
-                compute_type = "int8"
-                if self.device == "mps":
-                    logger.info("MPS selected: Whisper will run on CPU backend (faster-whisper currently lacks native MPS support).")
+    @property
+    def transcriber(self) -> Optional[Transcriber]:
+        return self._transcriber
 
-            self.whisper_model = WhisperModel(
-                _whisper_model_source(self.config.whisper_model),
-                device=whisper_device,
-                compute_type=compute_type
+    @property
+    def diarizer(self) -> Optional[Diarizer]:
+        return self._diarizer
+
+    def configure(
+        self,
+        *,
+        asr_model: Optional[str] = None,
+        diarization_model: Optional[str] = None,
+        mode: Optional[str] = None,
+        device: Optional[str] = None,
+        load: bool = True,
+    ) -> None:
+        """Change models, mode or device. Only what changed is loaded again."""
+        if mode:
+            self.config.mode = mode.lower()
+        if asr_model:
+            self.config.asr_model = asr_model
+        if diarization_model:
+            self.config.diarization_model = diarization_model
+        self.config.validate()
+        if device is not None and device != self._requested_device:
+            self._requested_device = device
+            self.device = resolve_device(device)
+        self._drop_stale_engines()
+        if load:
+            self.load()
+
+    def _drop_stale_engines(self) -> None:
+        def stale(engine: Optional[Engine], spec: Optional[catalog.ModelSpec]) -> bool:
+            return engine is not None and (
+                spec is None
+                or engine.spec.id != spec.id
+                or engine.device != self.device
+                or engine.options != {**spec.options, **self.config.engine_options}
             )
-            logger.info("Faster Whisper model loaded successfully")
-        except Exception as e:
-            raise RuntimeError(f"Failed to load Faster Whisper model: {e}")
-        
-        if self.config.diarization_enabled:
-            self._load_diarization_pipeline()
-        else:
-            logger.info("Speaker diarization disabled: skipping pyannote model.")
 
-    def _load_diarization_pipeline(self) -> None:
-        """Load the pyannote diarization pipeline (diarize mode only)."""
-        try:
-            from pyannote.audio import Pipeline as PyannotePipeline
-        except ImportError as e:
-            raise ImportError(
-                "pyannote.audio is required for speaker diarization. Please run: uv sync"
-            ) from e
+        wanted = self.config.diarization_spec if self.config.diarization_enabled else None
+        if stale(self._transcriber, self.config.asr_spec):
+            self._release("_transcriber")
+        if stale(self._diarizer, wanted):
+            self._release("_diarizer")
 
+    def _release(self, attribute: str) -> None:
+        engine = getattr(self, attribute)
+        if engine is None:
+            return
+        engine.close()
+        setattr(self, attribute, None)
+        gc.collect()
         try:
-            logger.info(f"Loading pyannote model: {self.config.pyannote_model}")
-            self.diarization_pipeline = PyannotePipeline.from_pretrained(
-                self.config.pyannote_model,
-                use_auth_token=self.config.huggingface_token
-            )
-            
-            # Move to device if CUDA is available
-            if self.diarization_pipeline is not None and hasattr(self.diarization_pipeline, "to"):
-                if self.device == "cuda":
-                    self.diarization_pipeline = self.diarization_pipeline.to(torch.device("cuda"))
-                elif self.device == "mps":
-                    self.diarization_pipeline = self.diarization_pipeline.to(torch.device("mps"))
-            
-            logger.info("Pyannote model loaded successfully")
-        except Exception as e:
-            raise RuntimeError(f"Failed to load pyannote model: {e}")
-    
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            if self.device == "mps":
+                torch.mps.empty_cache()
+        except Exception:  # freeing memory is best effort
+            pass
+
+    def _create(self, spec: catalog.ModelSpec) -> Engine:
+        folder = self.store.require(spec)
+        logger.info("Loading %s from %s", spec.name, folder)
+        engine = engines.create(spec, folder, self.device, self.config.engine_options)
+        try:
+            engine.load()
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load {spec.name}: {exc}") from exc
+        if engine.device_note:
+            logger.info(engine.device_note)
+        return engine
+
+    def load(self, on_progress: Optional[ProgressCallback] = None) -> None:
+        """Load the configured models that are not loaded yet."""
+        need_diarizer = self.config.diarization_enabled and self._diarizer is None
+        steps = int(self._transcriber is None) + int(need_diarizer)
+        done = 0
+
+        def report() -> None:
+            if on_progress is not None and steps:
+                on_progress(STAGE_LOAD, done / steps)
+
+        report()
+        if self._transcriber is None:
+            engine = self._create(self.config.asr_spec)
+            assert isinstance(engine, Transcriber)
+            self._transcriber = engine
+            done += 1
+            report()
+        if need_diarizer:
+            engine = self._create(self.config.diarization_spec)
+            assert isinstance(engine, Diarizer)
+            self._diarizer = engine
+            done += 1
+            report()
+
+    def close(self) -> None:
+        """Release both models."""
+        self._release("_transcriber")
+        self._release("_diarizer")
+
+    # -- processing -----------------------------------------------------------
+
     def process(
         self,
-        audio_path: str,
+        audio_path: Union[str, Path],
         min_speakers: Optional[int] = None,
         max_speakers: Optional[int] = None,
         output_path: Optional[str] = None,
@@ -206,399 +231,187 @@ class SpeechPipeline:
         diarization_output_format: str = "txt",
         start: float = 0.0,
         duration: Optional[float] = None,
+        language: Optional[str] = None,
+        on_progress: Optional[ProgressCallback] = None,
+        cancelled: Optional[CancelCheck] = None,
     ) -> TranscriptionResult:
-        """Process audio or the first audio track of a video, using its timeline.
+        """Process an audio file, or the first audio track of a video.
 
         ``start``/``duration`` (seconds) limit processing to one part of the
         media; output timestamps still refer to the original timeline.
-        """
-        from .media_utils import clipped_audio, prepared_audio
 
-        source = Path(audio_path)
+        Args:
+            audio_path: Path to the input audio or video file
+            min_speakers: Minimum number of speakers (diarize mode only)
+            max_speakers: Maximum number of speakers (diarize mode only)
+            output_path: Where to save the transcript (optional)
+            output_format: 'txt', 'srt', 'vtt' or 'json'
+            diarization_output_path: Where to save the raw speaker turns. An
+                empty string (default) saves nothing; None saves next to the
+                input as ``<name>_diarization``
+            diarization_output_format: 'txt' (default), 'rttm' or 'json'
+            language: Language code of the speech, None to detect it
+            on_progress: Called with (stage, fraction between 0 and 1)
+            cancelled: Called now and then; return True to stop with ``Cancelled``
+        """
+        source = validate_media_path(audio_path)
+        validate_clip(start, duration)
         if diarization_output_path is None:
             diarization_output_path = str(source.parent / f"{source.stem}_diarization")
-        if start == 0 and duration is None:
-            with prepared_audio(source) as prepared:
-                return self._process_audio(
-                    str(prepared), min_speakers, max_speakers, output_path,
-                    output_format, diarization_output_path, diarization_output_format,
-                )
-        with clipped_audio(source, start, duration) as clip:
+
+        if start or duration is not None:
             end = "end" if duration is None else f"{start + duration:g}s"
             logger.info("Processing only %gs to %s of %s", start, end, source.name)
-            return self._process_audio(
-                str(clip), min_speakers, max_speakers, output_path,
-                output_format, diarization_output_path, diarization_output_format,
-                time_offset=start,
-            )
+        else:
+            logger.info("Processing media file: %s", source)
 
-    def _process_audio(
+        def decode_progress(fraction: float) -> None:
+            if on_progress is not None:
+                on_progress(STAGE_DECODE, fraction)
+
+        try:
+            audio = decode(
+                source,
+                start=start,
+                duration=duration,
+                sample_rate=self.config.sample_rate,
+                progress=decode_progress,
+                cancelled=cancelled,
+            )
+        except InterruptedError as exc:
+            raise Cancelled() from exc
+
+        return self.process_audio(
+            audio,
+            min_speakers=min_speakers,
+            max_speakers=max_speakers,
+            output_path=output_path,
+            output_format=output_format,
+            diarization_output_path=diarization_output_path,
+            diarization_output_format=diarization_output_format,
+            language=language,
+            source_name=source.name,
+            on_progress=on_progress,
+            cancelled=cancelled,
+        )
+
+    def process_audio(
         self,
-        audio_path: str,
+        audio: Audio,
         min_speakers: Optional[int] = None,
         max_speakers: Optional[int] = None,
         output_path: Optional[str] = None,
         output_format: Optional[str] = None,
-        diarization_output_path: Optional[str] = "",  # disable diarization saving by default
+        diarization_output_path: Optional[str] = "",
         diarization_output_format: str = "txt",
-        time_offset: float = 0.0,
+        language: Optional[str] = None,
+        source_name: str = "audio",
+        on_progress: Optional[ProgressCallback] = None,
+        cancelled: Optional[CancelCheck] = None,
     ) -> TranscriptionResult:
-        """
-        Process an audio file according to the configured mode.
-        
-        Args:
-            audio_path: Path to input audio file
-            min_speakers: Minimum number of speakers (diarize mode only)
-            max_speakers: Maximum number of speakers (diarize mode only)
-            output_path: Path to save transcription output file (optional)
-            output_format: Transcription output format ('txt', 'srt', 'vtt', 'json')
-            diarization_output_path: Directory or base path for diarization output (if None, automatically saved next to audio)
-            diarization_output_format: 'txt' (default), 'rttm', or 'json'
-            time_offset: Seconds added to every output timestamp (clip start)
+        """Process audio that is already decoded. See :meth:`process`."""
+        self.load(on_progress)
+        if self._transcriber is None:
+            raise RuntimeError("Speech model not loaded")
 
-        Returns:
-            TranscriptionResult object
-        """
-        logger.info(f"Processing audio file: {audio_path}")
-        
-        # Validate audio file
-        if not self.audio_processor.validate_audio_format(audio_path):
-            raise ValueError(f"Invalid or unsupported audio file: {audio_path}")
-        
-        # Load audio
-        total_duration = self.audio_processor.get_audio_duration(audio_path)
+        def context(stage: str) -> RunContext:
+            return RunContext(
+                progress=lambda f: on_progress(stage, f) if on_progress else None,
+                cancelled=cancelled or (lambda: False),
+            )
+
+        language = language or self.config.language
+        diarization: Optional[Diarization] = None
 
         if self.config.diarization_enabled:
-            transcribed_segments = self._process_with_diarization(
-                audio_path,
-                min_speakers,
-                max_speakers,
-                diarization_output_path,
-                diarization_output_format,
-                time_offset,
+            if self._diarizer is None:
+                raise RuntimeError("Diarization pipeline not loaded")
+            logger.info("Performing speaker diarization...")
+            ctx = context(STAGE_DIARIZE)
+            ctx.check()
+            ctx.report(0.0)
+            diarization = self._diarizer.diarize(
+                audio,
+                min_speakers=min_speakers if min_speakers is not None else self.config.min_speakers,
+                max_speakers=max_speakers if max_speakers is not None else self.config.max_speakers,
+                ctx=ctx,
+            )
+            if diarization_output_path:
+                try:
+                    save_diarization(
+                        diarization.turns,
+                        source_name,
+                        diarization_output_path,
+                        diarization_output_format,
+                        time_offset=audio.offset,
+                    )
+                except Exception as exc:  # the transcript matters more than this file
+                    logger.warning("Failed to save diarization output: %s", exc)
+        elif min_speakers is not None or max_speakers is not None:
+            logger.info(
+                "Ignoring min/max speakers: diarization is disabled in mode '%s'", self.mode
+            )
+
+        logger.info("Performing speech recognition...")
+        # Word times are only needed to attribute words to speakers.
+        times = {"transcribe": TIMES_NONE, "timestamps": TIMES_SEGMENT}.get(self.mode, TIMES_WORD)
+        ctx = context(STAGE_TRANSCRIBE)
+        ctx.check()
+        ctx.report(0.0)
+        transcript = self._transcriber.transcribe(audio, language=language, times=times, ctx=ctx)
+        self._log_detected_language(transcript)
+
+        if diarization is not None:
+            segments = assign_speakers(
+                transcript.segments,
+                diarization,
+                label_prefix=self.config.speaker_labels,
+                max_segment_seconds=self.config.max_segment_seconds,
             )
         else:
-            if min_speakers is not None or max_speakers is not None:
-                logger.info("Ignoring min/max speakers: diarization is disabled in mode '%s'", self.mode)
-            logger.info("Performing speech recognition...")
-            whisper_segments = self._transcribe_audio(audio_path, word_timestamps=False)
-            transcribed_segments = self._segments_without_speakers(whisper_segments)
+            segments = without_speakers(transcript.segments)
 
-        if time_offset:
-            transcribed_segments = [
-                replace(s, start=s.start + time_offset, end=s.end + time_offset)
-                for s in transcribed_segments
+        if audio.offset:
+            segments = [
+                replace(s, start=s.start + audio.offset, end=s.end + audio.offset) for s in segments
             ]
 
-        # Create result
-        speakers = sorted({s.speaker for s in transcribed_segments if s.speaker})
-
+        speakers = sorted({s.speaker for s in segments if s.speaker})
         result = TranscriptionResult(
-            segments=transcribed_segments,
-            total_duration=total_duration,
-            speakers=speakers
+            segments=segments,
+            total_duration=audio.duration,
+            speakers=speakers,
+            language=transcript.language,
+            language_probability=transcript.language_probability,
         )
-        
-        # Save output if requested
+
         if output_path:
-            self._save_result(result, output_path, output_format)
-        
+            save_result(result, output_path, output_format or self.config.effective_output_format())
+        if on_progress is not None:
+            on_progress(STAGE_FINISH, 1.0)
+
         if self.config.diarization_enabled:
-            logger.info(f"Processing completed. Found {len(speakers)} speakers in {total_duration:.2f}s audio")
+            logger.info(
+                "Processing completed. Found %d speakers in %.2fs audio",
+                len(speakers),
+                audio.duration,
+            )
         else:
-            logger.info(f"Processing completed. {len(transcribed_segments)} segments in {total_duration:.2f}s audio")
+            logger.info(
+                "Processing completed. %d segments in %.2fs audio", len(segments), audio.duration
+            )
         return result
 
-    def _process_with_diarization(
-        self,
-        audio_path: str,
-        min_speakers: Optional[int],
-        max_speakers: Optional[int],
-        diarization_output_path: Optional[str],
-        diarization_output_format: str,
-        time_offset: float = 0.0,
-    ) -> List[SpeakerSegment]:
-        """Full pipeline: diarization + word-level transcription + speaker merge."""
-        # Perform speaker diarization
-        logger.info("Performing speaker diarization...")
-        diarization = self._perform_diarization(
-            audio_path, min_speakers, max_speakers
-        )
-
-        # Always save diarization (default behavior) unless explicitly disabled by passing empty string
-        if diarization_output_path == "":
-            logger.info("Diarization saving disabled by empty path")
-        else:
-            # Derive default path if not provided
-            if diarization_output_path is None:
-                audio_file = Path(audio_path)
-                diarization_output_path = str(audio_file.parent / f"{audio_file.stem}_diarization")
-            try:
-                logger.info(
-                    "Saving diarization to %s (format=%s)",
-                    diarization_output_path,
-                    diarization_output_format,
-                )
-                self._save_diarization(
-                    diarization,
-                    audio_path=audio_path,
-                    output_path=diarization_output_path,
-                    fmt=diarization_output_format,
-                    time_offset=time_offset,
-                )
-            except Exception as e:  # pragma: no cover - non critical
-                logger.warning(f"Failed to save diarization output: {e}")
-        
-        # Perform speech recognition over full audio
-        logger.info("Performing speech recognition...")
-        whisper_segments = self._transcribe_audio(audio_path, word_timestamps=True)
-
-        # Word-level speaker attribution & regrouping
-        # (Falls back to segment-level merge if no word timestamps are available)
-        transcribed_segments = self._word_level_diarization_merge(
-            diarization, whisper_segments
-        )
-        if not transcribed_segments:  # Fallback safety net
-            transcribed_segments = self._merge_diarization_and_transcription(
-                diarization, whisper_segments
-            )
-        return transcribed_segments
-    
-    def _perform_diarization(
-        self,
-        audio_path: str,
-        min_speakers: Optional[int],
-        max_speakers: Optional[int]
-    ) -> Annotation:
-        """Perform speaker diarization on audio file."""
-        import tempfile
-        import soundfile as sf
-        import numpy as np
-
-        # Set speaker constraints
-        diarization_params = {}
-        if min_speakers is not None:
-            diarization_params["min_speakers"] = min_speakers
-        if max_speakers is not None:
-            diarization_params["max_speakers"] = max_speakers
-        
-        # Run diarization
-        if self.diarization_pipeline is None:
-            raise RuntimeError("Diarization pipeline not loaded")
-        # Pre-process audio to avoid chunking issues with pyannote
-        # Use silence padding instead of resampling
-        temp_file_path = None
-        try:
-            audio_info = sf.info(audio_path)
-            original_sr = audio_info.samplerate
-            original_duration = audio_info.duration
-            original_frames = audio_info.frames
-            logger.info(f"Audio file info: {original_sr}Hz, {original_duration:.2f}s, {original_frames} samples")
-            
-            # Detect sample rate mismatch
-            mismatch = self._detect_sample_mismatch(
-                audio_path=audio_path,
-                claimed_sr=original_sr,
-                duration=original_duration,
-                frames=original_frames
-            )
-                        # Load audio data
-            audio_data, sr = sf.read(audio_path, always_2d=False)
-            
-            # Ensure mono
-            if audio_data.ndim > 1:
-                audio_data = np.mean(audio_data, axis=1)
-                logger.debug("Converted stereo audio to mono")
-            
-            # Calculate expected samples for clean chunking
-            duration = len(audio_data) / sr
-            # Round duration to nearest 0.01 second to avoid fractional samples
-            clean_duration = round(duration, 2)
-            expected_samples = int(clean_duration * sr)
-            actual_samples = len(audio_data)
-            
-            # Pad or trim to exact expected length
-            if actual_samples < expected_samples:
-                # Pad with silence at the end
-                pad_samples = expected_samples - actual_samples
-                audio_data = np.pad(audio_data, (0, pad_samples), mode='constant', constant_values=0)
-                logger.info(f"Padded audio with {pad_samples} silent samples ({pad_samples/sr*1000:.2f}ms) to reach {expected_samples} total samples")
-            elif actual_samples > expected_samples:
-                # Trim excess samples from the end
-                trim_samples = actual_samples - expected_samples
-                audio_data = audio_data[:expected_samples]
-                logger.info(f"Trimmed {trim_samples} samples ({trim_samples/sr*1000:.2f}ms) to reach {expected_samples} total samples")
-            else:
-                logger.debug(f"No padding needed: audio already has exact sample count ({actual_samples} samples)")
-            
-            # Create temporary WAV file with exact sample count
-            temp_file = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
-            temp_file_path = temp_file.name
-            temp_file.close()
-            
-            # Write audio with original sample rate and exact sample count
-            sf.write(temp_file_path, audio_data, sr, subtype='PCM_16')
-            
-            # Verify the written file
-            verify_info = sf.info(temp_file_path)
-            logger.debug(
-                f"Created padded audio file: {temp_file_path} "
-                f"({verify_info.samplerate}Hz, {verify_info.duration:.3f}s, {verify_info.frames} samples)"
-            )
-            
-            # Run diarization on the padded audio
-            if diarization_params:
-                diarization = self.diarization_pipeline(temp_file_path, **diarization_params)
-            else:
-                diarization = self.diarization_pipeline(temp_file_path)
-            
-            # Convert to Annotation (pyannote 4.0 compatibility)
-            if hasattr(diarization, "itertracks"):
-                result = diarization
-            else:
-                result = diarization.speaker_diarization
-            
-            return result
-            
-        finally:
-            # Clean up temporary file
-            if temp_file_path is not None:
-                try:
-                    Path(temp_file_path).unlink()
-                    logger.debug(f"Cleaned up temporary file: {temp_file_path}")
-                except Exception as e:
-                    logger.warning(f"Failed to clean up temporary file {temp_file_path}: {e}")
-    
-    def _detect_sample_mismatch(
-        self,
-        audio_path: str,
-        claimed_sr: int,
-        duration: float,
-        frames: int
-    ) -> bool:
-        """
-        Detect sample rate mismatches by comparing claimed vs actual sample counts.
-        
-        Args:
-            audio_path: Path to the audio file
-            claimed_sr: Sample rate reported by file metadata
-            duration: Duration in seconds reported by file metadata
-            frames: Total number of frames/samples in the file
-        """
-        # Calculate expected samples based on duration and claimed sample rate
-        expected_samples = int(duration * claimed_sr)
-        actual_samples = frames
-        
-        # Calculate the difference
-        sample_diff = actual_samples - expected_samples
-        if sample_diff == 0:
-            logger.debug(f"✓ No sample mismatch detected: {actual_samples} samples match expected")
-            return False
-        
-        # Calculate percentage difference
-        diff_pct = (abs(sample_diff) / expected_samples) * 100 if expected_samples > 0 else 0
-        
-        # Log the mismatch with appropriate severity
-        if abs(sample_diff) <= 10:
-            # Tiny mismatch - likely rounding, very common and safe to ignore
-            logger.debug(
-                f"Negligible sample mismatch: expected {expected_samples}, "
-                f"got {actual_samples} (diff: {sample_diff:+d}, {diff_pct:.4f}%)"
-            )
-        elif diff_pct < 0.1:
-            # Small mismatch - less than 0.1% difference
-            logger.debug(
-                f"Minor sample mismatch: expected {expected_samples}, "
-                f"got {actual_samples} (diff: {sample_diff:+d}, {diff_pct:.3f}%)"
-            )
-        elif diff_pct < 0.5:
-            # Moderate mismatch - could cause issues with strict chunking
-            logger.info(
-                f"⚠ Sample mismatch detected: expected {expected_samples}, "
-                f"got {actual_samples} (diff: {sample_diff:+d}, {diff_pct:.2f}%)"
-            )
-        else:
-            # Significant mismatch - likely to cause chunking errors
-            logger.warning(
-                f"⚠⚠ Significant sample mismatch: expected {expected_samples}, "
-                f"got {actual_samples} (diff: {sample_diff:+d}, {diff_pct:.2f}%)"
-            )
-            # raise error
-            raise ValueError("Significant sample mismatch detected")
-        return True
-    
-    def _transcribe_audio(
-        self, audio_path: str, word_timestamps: bool = True
-    ) -> List[Dict[str, Any]]:
-        """Run Whisper transcription over the full audio file.
-
-        Word timestamps are only needed for word-level speaker attribution, so
-        modes without diarization skip them (faster).
-        """
-
-        if self.whisper_model is None:
-            raise RuntimeError("Whisper model not loaded")
-
-        try:
-            # vad_filter drops silence/non-speech before language detection and
-            # decoding; faster-whisper maps timestamps back to the original audio.
-            whisper_segments, info = self.whisper_model.transcribe(
-                audio_path,
-                language=None,
-                word_timestamps=word_timestamps,
-                vad_filter=True,
-            )
-        except Exception as exc:  # pragma: no cover - safety belt
-            raise RuntimeError(f"Failed to transcribe audio: {exc}") from exc
-
-        self._log_detected_language(info)
-
-        processed_segments: List[Dict[str, Any]] = []
-        for raw_segment in whisper_segments:
-            if raw_segment.text is None:
-                continue
-
-            text = raw_segment.text.strip()
-            if not text:
-                continue
-
-            words_payload: List[Dict[str, Any]] = []
-            if hasattr(raw_segment, "words") and raw_segment.words:
-                for word in raw_segment.words:
-                    if word is None:
-                        continue
-                    word_prob = getattr(word, "probability", None)
-                    words_payload.append(
-                        {
-                            "start": getattr(word, "start", None),
-                            "end": getattr(word, "end", None),
-                            "word": getattr(word, "word", ""),
-                            "probability": word_prob,
-                        }
-                    )
-
-            processed_segments.append(
-                {
-                    "segment": Segment(raw_segment.start, raw_segment.end),
-                    "text": text,
-                    "words": words_payload,
-                    "avg_logprob": getattr(raw_segment, "avg_logprob", None),
-                }
-            )
-
-        return processed_segments
-
     @staticmethod
-    def _log_detected_language(info: Any) -> None:
-        """Log Whisper's language detection so misdetections are visible."""
-        language = getattr(info, "language", None)
-        if language is None:
+    def _log_detected_language(transcript: Transcript) -> None:
+        """Log the detected language so misdetections are visible."""
+        if transcript.language is None:
             return
-        probability = getattr(info, "language_probability", None)
+        probability = transcript.language_probability
         if probability is None:
-            logger.info("Detected language: %s", language)
+            logger.info("Language: %s", transcript.language)
             return
-        logger.info("Detected language: %s (probability %.2f)", language, probability)
+        logger.info("Detected language: %s (probability %.2f)", transcript.language, probability)
         if probability < 0.5:
             logger.warning(
                 "Low language-detection confidence (%.2f); the transcript may be "
@@ -606,461 +419,14 @@ class SpeechPipeline:
                 probability,
             )
 
-    @staticmethod
-    def _segments_without_speakers(
-        whisper_segments: List[Dict[str, Any]],
-    ) -> List[SpeakerSegment]:
-        """Convert Whisper segments to result segments with no speaker labels."""
-        segments: List[SpeakerSegment] = []
-        for entry in whisper_segments:
-            seg: Segment = entry["segment"]
-            confidence = None
-            avg_lp = entry.get("avg_logprob")
-            if avg_lp is not None:
-                try:
-                    confidence = math.exp(float(avg_lp))
-                except Exception:  # pragma: no cover - safety belt
-                    confidence = None
-            segments.append(
-                SpeakerSegment(
-                    start=float(seg.start),
-                    end=float(seg.end),
-                    speaker=None,
-                    text=entry["text"],
-                    confidence=confidence,
-                )
-            )
-        segments.sort(key=lambda s: s.start)
-        return segments
-
-    def _merge_diarization_and_transcription(
-        self,
-        diarization: Annotation,
-        whisper_segments: List[Dict[str, Any]],
-    ) -> List[SpeakerSegment]:
-        """Merge diarization labels with Whisper transcription segments."""
-
-        if not whisper_segments:
-            return []
-
-        speaker_text: List[Dict[str, Any]] = []
-        for entry in whisper_segments:
-            segment: Segment = entry["segment"]
-            speaker_label = self._infer_speaker_for_segment(diarization, segment)
-            speaker_text.append({"segment": segment, "speaker": speaker_label, **entry})
-
-        merged_entries = self._merge_sentences(speaker_text)
-
-        speaker_mapping: Dict[str, str] = {}
-        formatted_segments: List[SpeakerSegment] = []
-
-        for merged in merged_entries:
-            raw_label = merged["speaker"]
-            display_label = self._format_speaker_label(raw_label, speaker_mapping)
-            confidence = self._compute_confidence(merged["items"])
-
-            formatted_segments.append(
-                SpeakerSegment(
-                    start=merged["start"],
-                    end=merged["end"],
-                    speaker=display_label,
-                    text=merged["text"],
-                    confidence=confidence,
-                )
-            )
-
-        formatted_segments.sort(key=lambda seg: seg.start)
-        return formatted_segments
-
-    # ---------------------------------------------------------------------
-    # Word-level diarization + regrouping
-    # ---------------------------------------------------------------------
-    def _word_level_diarization_merge(
-        self,
-        diarization: Annotation,
-        whisper_segments: List[Dict[str, Any]],
-        max_gap: float = 10.0,
-    ) -> List[SpeakerSegment]:
-        """
-        Perform word-level speaker attribution, then regroup contiguous
-        same-speaker words into new segments.
-
-        Steps:
-          1. Iterate over Whisper segments & their words.
-          2. For each word (with timestamps), infer speaker via diarization.
-          3. Accumulate a flat list of word tokens: (start, end, word, speaker, prob).
-          4. Regroup consecutive tokens sharing the same speaker where the
-             inter-word gap <= max_gap seconds.
-          5. Compute per-group confidence as the average of available word probs.
-
-        Fallbacks:
-          * If a Whisper segment has no word timestamps, we assign a single
-            speaker to the whole segment (segment-level inference) and use
-            its avg_logprob (if present) as a proxy confidence.
-          * If no tokens produced overall, returns empty list.
-        """
-        if not whisper_segments:
-            return []
-
-        word_tokens: List[Dict[str, Any]] = []
-
-        # Collect word-level tokens
-        for seg in whisper_segments:
-            segment: Segment = seg["segment"]
-            words = seg.get("words") or []
-            if words:
-                for w in words:
-                    w_start = w.get("start")
-                    w_end = w.get("end")
-                    if w_start is None or w_end is None:
-                        continue
-                    # Construct a tiny segment for speaker inference
-                    w_segment = Segment(float(w_start), float(w_end))
-                    spk = self._infer_speaker_for_segment(diarization, w_segment)
-                    token_text = (w.get("word") or "").strip()
-                    if not token_text:
-                        continue
-                    word_tokens.append(
-                        {
-                            "start": float(w_start),
-                            "end": float(w_end),
-                            "speaker": spk,
-                            "text": token_text,
-                            "prob": w.get("probability"),
-                        }
-                    )
-            else:
-                # Segment-level fallback
-                spk = self._infer_speaker_for_segment(diarization, segment)
-                confidence = None
-                avg_lp = seg.get("avg_logprob")
-                if avg_lp is not None:
-                    try:
-                        confidence = math.exp(float(avg_lp))
-                    except Exception:  # pragma: no cover - safety belt
-                        confidence = None
-                word_tokens.append(
-                    {
-                        "start": float(segment.start),
-                        "end": float(segment.end),
-                        "speaker": spk,
-                        "text": seg.get("text", "").strip(),
-                        "prob": confidence,
-                        "_segment_level": True,
-                    }
-                )
-
-        if not word_tokens:
-            return []
-
-        # Sort by time to ensure proper ordering
-        word_tokens.sort(key=lambda t: (t["start"], t["end"]))
-
-        # Regroup contiguous same-speaker tokens
-        grouped: List[SpeakerSegment] = []
-        buffer: List[Dict[str, Any]] = []
-
-        def flush_buffer():
-            if not buffer:
-                return
-            start = buffer[0]["start"]
-            end = buffer[-1]["end"]
-            speaker_raw = buffer[0]["speaker"]
-            
-            # Smart text joining: handle segment-level vs word-level tokens differently
-            text_fragments = []
-            for tok in buffer:
-                if not tok["text"]:
-                    continue
-                text_fragments.append(tok["text"])
-            
-            # Join text intelligently
-            if not text_fragments:
-                text = None
-            elif len(text_fragments) == 1:
-                # Single fragment - use as-is
-                text = text_fragments[0].strip()
-            else:
-                # Multiple fragments - join with smart spacing
-                result = []
-                for i, fragment in enumerate(text_fragments):
-                    fragment = fragment.strip()
-                    if not fragment:
-                        continue
-                    
-                    # Add space before fragment unless:
-                    # 1. It's the first fragment, OR
-                    # 2. Previous fragment ends with whitespace, OR
-                    # 3. Current fragment starts with punctuation that doesn't need leading space
-                    if result:
-                        prev_ends_with_space = result[-1][-1:].isspace()
-                        cur_starts_with_no_space_punct = fragment[0] in ".,;:!?)]}\"'"
-                        
-                        if not prev_ends_with_space and not cur_starts_with_no_space_punct:
-                            result.append(" ")
-                    
-                    result.append(fragment)
-                
-                text = "".join(result)
-            
-            probs = [t["prob"] for t in buffer if t.get("prob") is not None]
-            confidence = sum(probs) / len(probs) if probs else None
-            grouped.append(
-                SpeakerSegment(
-                    start=start,
-                    end=end,
-                    speaker=speaker_raw,
-                    text=text,
-                    confidence=confidence,
-                )
-            )
-            buffer.clear()
-
-        prev_end: Optional[float] = None
-        prev_speaker: Optional[str] = None
-
-        for tok in word_tokens:
-            cur_start = tok["start"]
-            cur_speaker = tok["speaker"]
-            gap = (cur_start - prev_end) if (prev_end is not None) else 0.0
-            new_group = False
-            if not buffer:
-                new_group = True
-            else:
-                # Speaker change triggers flush
-                if cur_speaker != prev_speaker:
-                    new_group = True
-                # Excessive gap triggers flush even if same speaker
-                elif gap > max_gap:
-                    new_group = True
-
-            if new_group:
-                flush_buffer()
-            buffer.append(tok)
-            prev_end = tok["end"]
-            prev_speaker = cur_speaker
-
-        flush_buffer()
-
-        # Map raw diarization speakers to user-friendly labels
-        mapping: Dict[str, str] = {}
-        for seg in grouped:
-            seg.speaker = self._format_speaker_label(seg.speaker, mapping)
-
-        grouped.sort(key=lambda s: s.start)
-        return grouped
-
-    def _infer_speaker_for_segment(
-        self, diarization: Annotation, segment: Segment
-    ) -> str:
-        """Infer dominant speaker label for a given time segment."""
-
-        cropped = diarization.crop(segment)
-
-        durations: Dict[str, float] = defaultdict(float)
-        for track in cropped.itertracks(yield_label=True):
-            seg: Segment = track[0]
-            label = track[-1]
-            overlap = max(0.0, min(segment.end, seg.end) - max(segment.start, seg.start))
-            if overlap > 0:
-                durations[str(label)] += overlap
-
-        if not durations:
-            return "Unknown"
-
-        return max(durations.items(), key=lambda item: item[1])[0]
-
-    def _merge_sentences(self, speaker_text: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Merge consecutive segments when speaker remains the same or sentence ends."""
-
-        merged: List[Dict[str, Any]] = []
-        buffer: List[Dict[str, Any]] = []
-        previous_speaker: Optional[str] = None
-
-        for entry in speaker_text:
-            speaker = entry["speaker"]
-            text = entry["text"]
-
-            def flush_buffer() -> None:
-                if not buffer:
-                    return
-                merged.append(self._collapse_buffer(buffer))
-                buffer.clear()
-
-            if previous_speaker is not None and speaker != previous_speaker and buffer:
-                flush_buffer()
-
-            buffer.append(entry)
-            previous_speaker = speaker
-
-            if text and text[-1] in {".", "?", "!", "。", "？", "！", "…"}:
-                flush_buffer()
-                previous_speaker = None
-
-        if buffer:
-            merged.append(self._collapse_buffer(buffer))
-
-        return merged
-
-    @staticmethod
-    def _collapse_buffer(buffer: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Collapse buffered segments into a single merged entry."""
-
-        start = buffer[0]["segment"].start
-        end = buffer[-1]["segment"].end
-        speaker = buffer[0]["speaker"]
-        text = " ".join(item["text"] for item in buffer).strip()
-
-        return {
-            "start": start,
-            "end": end,
-            "speaker": speaker,
-            "text": text,
-            "items": list(buffer),
-        }
-
-    @staticmethod
-    def _compute_confidence(items: List[Dict[str, Any]]) -> Optional[float]:
-        """Compute aggregated confidence from word probabilities or avg logprob."""
-
-        word_probs: List[float] = []
-        for entry in items:
-            for word in entry.get("words", []):
-                prob = word.get("probability")
-                if prob is not None:
-                    word_probs.append(prob)
-
-        if word_probs:
-            return sum(word_probs) / len(word_probs)
-
-        logprobs: List[float] = []
-        for entry in items:
-            avg_logprob = entry.get("avg_logprob")
-            if avg_logprob is not None:
-                logprobs.append(float(avg_logprob))
-        if logprobs:
-            return sum(math.exp(lp) for lp in logprobs) / len(logprobs)
-
-        return None
-
-    def _format_speaker_label(
-        self, raw_label: str, mapping: Dict[str, str]
-    ) -> str:
-        """Convert raw diarization labels into user-friendly speaker names."""
-
-        if raw_label == "Unknown":
-            return "Unknown"
-
-        if raw_label not in mapping:
-            mapping[raw_label] = f"{self.config.speaker_labels} {len(mapping) + 1}"
-
-        return mapping[raw_label]
-    
-    def _save_result(
-        self,
-        result: TranscriptionResult,
-        output_path: str,
-        output_format: Optional[str]
-    ) -> None:
-        """Save transcription result to file."""
-        format_name = (output_format or self.config.effective_output_format()).lower()
-        renderers = {
-            "txt": result.to_txt,
-            "srt": result.to_srt,
-            "vtt": result.to_vtt,
-            "json": result.to_json,
-        }
-        if format_name not in renderers:
-            raise ValueError(f"Unsupported output format: {format_name}")
-
-        # Ensure correct file extension
-        output_file = Path(output_path)
-        if output_file.suffix.lower() != f".{format_name}":
-            output_file = output_file.with_suffix(f".{format_name}")
-
-        # Generate content
-        content = renderers[format_name]()
-        
-        # Save to file
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        output_file.write_text(content, encoding="utf-8")
-        
-        logger.info(f"Results saved to: {output_file}")
-    
-    def _save_diarization(
-        self,
-        diarization: Annotation,
-        audio_path: str,
-        output_path: str,
-        fmt: str = "rttm",
-        time_offset: float = 0.0,
-    ) -> None:
-        """Save raw diarization annotation.
-
-        Supported formats:
-          rttm  - Standard Rich Transcription Time Marked format
-          json  - Simple JSON list of segments {start, end, speaker}
-          txt   - Human-readable plain text
-        """
-        fmt = fmt.lower()
-        path = Path(output_path)
-        if fmt == "rttm" and path.suffix.lower() != ".rttm":
-            path = path.with_suffix(".rttm")
-        elif fmt == "json" and path.suffix.lower() != ".json":
-            path = path.with_suffix(".json")
-        elif fmt == "txt" and path.suffix.lower() != ".txt":
-            path = path.with_suffix(".txt")
-
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Build segment list once
-        segments: List[Dict[str, Any]] = []
-        for track in diarization.itertracks(yield_label=True):
-            # itertracks may yield (segment, track_id) or (segment, track_id, label)
-            if len(track) == 3:
-                segment, _track_id, label = track  # type: ignore[misc]
-            else:
-                segment, _track_id = track  # type: ignore[misc]
-                label = "Unknown"
-            segments.append(
-                {
-                    "start": float(segment.start) + time_offset,
-                    "end": float(segment.end) + time_offset,
-                    "duration": float(segment.duration),
-                    "speaker": str(label),
-                }
-            )
-
-        if fmt == "rttm":
-            # Compose RTTM lines (SPEAKER <file_id> 1 <start> <duration> <NA> <NA> <speaker> <NA> <NA>)
-            file_id = Path(audio_path).stem
-            lines = []
-            for seg in segments:
-                lines.append(
-                    f"SPEAKER {file_id} 1 {seg['start']:.3f} {seg['duration']:.3f} <NA> <NA> {seg['speaker']} <NA> <NA>"
-                )
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        elif fmt == "json":
-            import json
-            path.write_text(json.dumps(segments, ensure_ascii=False, indent=2), encoding="utf-8")
-        elif fmt == "txt":
-            lines = []
-            for seg in segments:
-                lines.append(
-                    f"[{seg['start']:.2f}-{seg['end']:.2f}] {seg['speaker']}"
-                )
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        else:
-            raise ValueError(f"Unsupported diarization output format: {fmt}")
-
-        logger.info(f"Diarization saved to: {path}")
-    
-    def get_model_info(self) -> dict:
-        """Get information about loaded models."""
+    def get_model_info(self) -> Dict[str, object]:
+        """Get information about the configured models."""
         return {
             "mode": self.config.mode,
-            "whisper_model": self.config.whisper_model,
-            "pyannote_model": self.config.pyannote_model if self.config.diarization_enabled else None,
+            "asr_model": self.config.asr_spec.id,
+            "diarization_model": (
+                self.config.diarization_spec.id if self.config.diarization_enabled else None
+            ),
             "device": self.device,
-            "sample_rate": self.config.sample_rate
+            "sample_rate": self.config.sample_rate,
         }

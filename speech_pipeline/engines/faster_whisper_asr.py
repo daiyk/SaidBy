@@ -1,0 +1,176 @@
+"""Whisper through faster-whisper (CTranslate2)."""
+
+from __future__ import annotations
+
+import functools
+import logging
+import math
+import os
+import sys
+from pathlib import Path
+from typing import Any, List, Optional
+
+from .. import privacy
+from ..audio import Audio
+from .base import (
+    TIMES_SEGMENT,
+    TIMES_WORD,
+    RunContext,
+    Segment,
+    Transcriber,
+    Transcript,
+    Word,
+)
+
+logger = logging.getLogger(__name__)
+
+VAD_MODEL = Path(__file__).resolve().parent.parent / "assets" / "silero_vad_v6.2.onnx"
+# The last faster-whisper release that ships the faulty voice detector.
+_FAULTY_VAD_RELEASE = (1, 2, 1)
+
+
+def use_fixed_voice_detector() -> bool:
+    """Replace the voice detector of faster-whisper 1.2.1, which loses speech.
+
+    That release ships Silero VAD v6, which takes phone-quality voices for
+    noise, so whole passages are missing from the transcript without any
+    warning. The project has since moved to v6.2 but not released it; that
+    file is shipped here. Newer releases keep the detector they come with.
+    """
+    from faster_whisper import vad, version
+
+    release = tuple(int(part) for part in version.__version__.split(".")[:3] if part.isdigit())
+    if release > _FAULTY_VAD_RELEASE:
+        return False
+    vad.get_vad_model = _fixed_vad_model
+    return True
+
+
+@functools.lru_cache(maxsize=1)
+def _fixed_vad_model() -> Any:
+    from faster_whisper.vad import SileroVADModel
+
+    return SileroVADModel(str(VAD_MODEL))
+
+
+def cpu_threads() -> int:
+    """How many processor threads Whisper gets.
+
+    faster-whisper uses 4 unless told otherwise. On an 18-core M5 Max, 12
+    threads were about 20% faster than 4, and using all 18 was no better than
+    4. Two thirds of the cores also leaves the computer usable meanwhile.
+    """
+    cores = os.cpu_count() or 4
+    return max(min(4, cores), round(cores * 2 / 3))
+
+
+class WhisperTranscriber(Transcriber):
+    """Options: ``apple_gpu`` (bool) runs on Apple's GPU when the device is
+    ``mps``. CTranslate2 still calls that backend experimental, so it is off
+    unless asked for."""
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._model: Any = None
+        self._on_cpu_instead = False
+
+    @property
+    def device_note(self) -> Optional[str]:
+        if self._on_cpu_instead:
+            return (
+                "Whisper runs on the processor. Its Apple GPU support is experimental "
+                "and can be switched on in the settings."
+            )
+        return None
+
+    def load(self) -> None:
+        if self.device == "cuda" and sys.platform == "win32":
+            # torch's wheel carries the CUDA libraries CTranslate2 needs; importing
+            # it first puts them on the DLL search path.
+            import torch  # noqa: F401
+
+        # faster-whisper's voice detector runs on ONNX Runtime.
+        privacy.silence_onnxruntime()
+
+        from faster_whisper import WhisperModel
+
+        use_fixed_voice_detector()
+
+        def open_model(device: str, compute_type: str) -> Any:
+            return WhisperModel(
+                str(self.model_dir),
+                device=device,
+                compute_type=compute_type,
+                cpu_threads=cpu_threads(),
+                local_files_only=True,
+            )
+
+        self._on_cpu_instead = False
+        if self.device == "cuda":
+            self._model = open_model("cuda", "float16")
+            return
+        if self.device == "mps" and self.options.get("apple_gpu"):
+            try:
+                self._model = open_model("mps", "float32")
+                return
+            except Exception as exc:
+                logger.warning(
+                    "Whisper could not use the Apple GPU (%s); using the processor.", exc
+                )
+        self._on_cpu_instead = self.device == "mps"
+        self._model = open_model("cpu", "int8")
+
+    def close(self) -> None:
+        self._model = None
+
+    def transcribe(
+        self,
+        audio: Audio,
+        *,
+        language: Optional[str] = None,
+        times: str = TIMES_SEGMENT,
+        ctx: Optional[RunContext] = None,
+    ) -> Transcript:
+        if self._model is None:
+            raise RuntimeError("Whisper model not loaded")
+        ctx = ctx or RunContext()
+
+        # vad_filter drops silence before language detection and decoding;
+        # faster-whisper maps the times back onto the original audio.
+        raw_segments, info = self._model.transcribe(
+            audio.samples,
+            language=language,
+            word_timestamps=times == TIMES_WORD,
+            vad_filter=True,
+        )
+
+        total = max(audio.duration, 1e-6)
+        segments: List[Segment] = []
+        # The generator decodes as it is read, so this loop is where time goes.
+        for raw in raw_segments:
+            ctx.check()
+            ctx.report(raw.end / total)
+            text = (raw.text or "").strip()
+            if not text:
+                continue
+            words = [
+                Word(
+                    start=float(w.start),
+                    end=float(w.end),
+                    text=w.word or "",
+                    probability=getattr(w, "probability", None),
+                )
+                for w in (getattr(raw, "words", None) or [])
+                if w is not None and w.start is not None and w.end is not None
+            ]
+            confidence = None
+            avg_logprob = getattr(raw, "avg_logprob", None)
+            if avg_logprob is not None:
+                confidence = math.exp(float(avg_logprob))
+            segments.append(Segment(float(raw.start), float(raw.end), text, words, confidence))
+        ctx.report(1.0)
+        return Transcript(
+            segments,
+            language=getattr(info, "language", None),
+            language_probability=getattr(info, "language_probability", None),
+        )

@@ -1,234 +1,214 @@
 # <img src="speech_app/web/icon.svg" alt="" width="40" align="top"> SaidBy
 
-Transcripts that show who said what, made on your own computer. SaidBy turns
-audio and video into text, subtitles, or a transcript with speakers: a desktop
-app for everyday use, and a command line and Python API underneath it.
+**Offline transcription and speaker diarization for Windows and macOS.**
 
-- **Offline, on your own device.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is only used when you ask for it: to download a model or the NVIDIA add-on, or to check for a new version.
-- **Uses the graphics hardware you have.** On Windows, an NVIDIA card makes transcripts many times faster and the graphics built into Intel processors about twice as fast. On Apple Silicon Macs, Whisper can use the Apple GPU (still experimental). Without any of them, everything runs on the processor.
-- **No terminal needed.** Choose files, pick a model, press a button, save the result.
-- **Nothing else to install.** No FFmpeg, no Python setup for people using the installer.
-- **Models are interchangeable.** Whisper, Cohere Transcribe 2, pyannote and NVIDIA Nemotron can be mixed freely, and new ones are added in one place.
+SaidBy turns audio and video into searchable transcripts and subtitles on your computer. The desktop app shows who spoke when, so you can find a quote in a long interview, click the line to hear it and rename the speaker throughout the transcript.
 
-## The desktop app
+**Transcribe entirely offline.** Once the models are installed, you can work on a disconnected laptop or an on-premises workstation. SaidBy never uploads your recordings or transcripts. You don’t need a cloud account or a separate server to transcribe.
 
-You can find published builds on the [releases page](https://github.com/daiyk/SaidBy/releases).
+On Windows, SaidBy can speed up both transcription and speaker labelling with **Intel graphics (OpenVINO)** or **NVIDIA GPUs (CUDA)**. You can also run every model on the CPU.
 
-- On an Apple Silicon Mac, open the disk image and drag SaidBy onto Applications. The app is not notarized by Apple. If macOS blocks the first start and you trust the download, choose *System Settings > Privacy & Security > Open Anyway*.
-- On Windows 10 and 11, use the file ending in `-windows-setup.exe` for Intel and AMD PCs. If your release has no Windows installer, [build one locally](packaging/README.md). It installs for your account without administrator rights. Windows may show a SmartScreen warning because the installer has no Windows code-signing certificate.
+[Get started](#get-started) · [Offline setup](#offline-and-on-premises-use) · [Hardware acceleration](#hardware-acceleration) · [Command line](#command-line) · [Python API](#python-api)
 
-For later versions, choose **About > Check for updates**. SaidBy checks only when you ask. On Windows, choose **Install update** to download the installer, then choose it again to install. SaidBy finishes any transcriptions and downloads, closes and reopens after setup. Your transcripts, models and settings stay in place. In a web browser, from source or in a build without an update key, **Open the download page** takes you to GitHub.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/transcript-dark.png">
+  <img src="docs/screenshots/transcript.png" width="1152" alt="A sample interview in SaidBy with Maya and Eli labelled by speaker, playback paused at 0:21 and the current line highlighted.">
+</picture>
 
-[packaging/README.md](packaging/README.md) describes how to build an installer yourself and how to publish a release. To run the app from the source:
+## Get started
+
+Look for your platform on [GitHub Releases](https://github.com/daiyk/SaidBy/releases). If an installer is unavailable, you can [run from source](#run-from-source) or [build an installer](packaging/README.md). The desktop packages include Python, FFmpeg and the pyannote speaker model.
+
+| Platform | Installation |
+| --- | --- |
+| Windows 10 or 11 on Intel or AMD PCs | Run the file ending in `-windows-setup.exe`. It installs for your account without administrator rights. |
+| macOS on Apple Silicon | Open the `.dmg` and drag SaidBy into Applications. |
+
+Windows may show a SmartScreen warning because the installer lacks a Windows code-signing certificate. The Mac app is currently unnotarized. See the [packaging notes](packaging/README.md#signing) for details.
+
+1. **Choose a speech model.** Open **Models** and download **Whisper large-v3 turbo** for a good balance of speed and accuracy, or **Whisper small** for a smaller download. You can skip the download if the model is already available locally.
+2. **Add recordings.** Drag audio or video files onto **Transcribe**. SaidBy processes queued files one at a time.
+3. **Pick a mode.** Choose **Text**, **Timestamps** or **Speakers**, then select **Transcribe**.
+4. **Review and export.** Check the transcript against the recording. Choose **Save as** to export a file, or enable automatic saving in **Settings → Saving**.
+
+| Desktop mode | What you get | Export formats |
+| --- | --- | --- |
+| **Text** | A plain transcript for reading or editing | TXT |
+| **Timestamps** | Timed segments for captions or subtitles | SRT, VTT, TXT, JSON and research formats |
+| **Speakers** | Timed segments labelled by speaker, with each speaker’s share of speaking time shown in the app | The same formats, with speaker labels |
+
+**Speakers** uses a second model to group speech by voice. This is called *speaker diarization*. SaidBy assigns labels such as *Speaker 1* and *Speaker 2* within each recording. You supply the names.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/transcribe-dark.png">
+  <img src="docs/screenshots/transcribe.png" width="1152" alt="SaidBy’s Transcribe screen with audio and video files in the queue and Speakers mode using Whisper large-v3 turbo and pyannote.">
+</picture>
+
+For qualitative research, **Save as** offers timestamped text for MAXQDA and ATLAS.ti, and tab-separated rows for NVivo. The app includes import instructions. These exports follow the programs’ documentation and still need testing in the programs themselves.
+
+## Offline and on-premises use
+
+SaidBy runs on each workstation. The desktop window and optional browser interface connect to a local server on `127.0.0.1`. Transcription, speaker labelling, search, playback and export all work offline. The app disables usage telemetry in its model libraries.
+
+SaidBy connects to the internet only when you request a model from Hugging Face, the optional NVIDIA add-on from PyTorch, or an update from GitHub. Choose **About → Check for updates** to look for a new version. SaidBy verifies the download’s signature and waits for running work to finish before restarting. Builds without an update key, source runs and browser sessions link to the releases page.
+
+### Prepare a disconnected workstation
+
+If the workstation can go online during setup, install SaidBy, download a speech model and install the NVIDIA add-on if needed. Disconnect and transcribe a short recording in **Speakers** mode to check both models.
+
+For a workstation that **must stay offline**, the Windows installer supports CPU and compatible Intel graphics out of the box. The NVIDIA add-on requires a separate download on the target PC.
+
+1. On a connected computer, obtain the installer and use **Models** to download the speech model you want. The standard installer already includes `pyannote-community-1` for speaker labels.
+2. Transfer the installer and the complete speech model folder from the [data folder](#where-your-data-stays) to the offline computer. Keep the model folder’s original name.
+3. Set the environment variable `SPEECH_PIPELINE_BUNDLED_MODELS` to the parent folder of the models before launching SaidBy. For example, if you set it to `D:\SaidBy\Models`, place the Whisper files in `D:\SaidBy\Models\whisper-large-v3-turbo`.
+4. Install and open SaidBy. Confirm both models appear in **Models**, then try a short recording.
+
+For multiple workstations, you can [bundle models in your own installer](packaging/README.md#shipping-models-inside-the-app).
+
+### Where your data stays
+
+SaidBy keeps settings, downloaded models and transcript history in a per-user folder. The folder retains the app’s original name so upgrades can find existing data.
+
+| Platform | Default data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\SpeechSpeakerRecognition` |
+| macOS | `~/Library/Application Support/SpeechSpeakerRecognition` |
+
+Downloaded models are under `models`. Set `SPEECH_APP_DATA_DIR` to choose a different desktop data folder. For a fully local workflow, choose folders outside any cloud sync service for both app data and exports.
+
+By default, SaidBy saves a small audio copy with each transcript for playback. Turn off **Settings → Saving → Keep audio for playback** before processing recordings if you only want to retain the transcript. Removing a transcript from the app also removes its playback copy. Original recordings and exported files stay where you saved them. Uninstalling the Windows app leaves the data folder in place.
+
+## Hardware acceleration
+
+Open **Settings → Graphics acceleration** to see the devices SaidBy detected. On Windows, **Automatic** prefers a usable NVIDIA GPU, then Intel graphics if SaidBy estimates they will beat the CPU. You can choose a default device there or override it for one job under **Transcribe → More options → Run on**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/graphics-dark.png">
+  <img src="docs/screenshots/graphics.png" width="760" alt="Graphics acceleration settings with Intel Iris Xe selected automatically, the NVIDIA RTX 4090 Laptop GPU add-on available, and a CPU-only option.">
+</picture>
+
+| Hardware | What runs on it | Setup |
+| --- | --- | --- |
+| **Intel graphics** | OpenVINO accelerates the encoder in Whisper small, medium, large-v3 turbo and large-v3, plus part of pyannote’s speaker processing. The CPU handles the remaining work. | Included in the Windows installer. Uses the same model files as the CPU. |
+| **NVIDIA GPU** | CUDA accelerates speech recognition and speaker diarization on compatible cards. | In the Windows app, choose **Get the add-on** and restart. Allow about 2.6 GB for the download and 4.1 GB on disk. |
+| **CPU** | All speech and speaker models | Included. No dedicated GPU required. |
+| **Apple Silicon** | Supported models can use Apple graphics. Whisper GPU support is experimental. | Enable **Run Whisper models on the Apple GPU** in Settings to try it. |
+
+For **Intel integrated graphics**, start with Whisper large-v3 turbo and pyannote. Whisper tiny and base, Cohere Transcribe 2 and Nemotron run on the CPU when Intel graphics are selected. If the Intel driver fails during processing, SaidBy can continue on the CPU.
+
+The **NVIDIA add-on** for Windows uses CUDA 12.6. It supports compatible cards from the GTX 900 through RTX 40 series with at least 6 GB of video memory and driver 528.33 or newer. The current add-on does not support the RTX 50 series.
+
+### Measured performance
+
+These Windows 11 tests used Whisper large-v3 turbo with pyannote on one laptop. The recordings and timing procedures differed between tests, so compare each GPU with the CPU time in its own row.
+
+| Hardware | Recording | CPU only | With acceleration |
+| --- | --- | --- | --- |
+| [Intel Iris Xe, Core i9-13900H](specs/intel-gpu.md) | 2 min 59 s, four speakers | 95.9 s | 42.4 s, excluding model loading |
+| [NVIDIA RTX 4090 Laptop GPU](packaging/README.md#what-has-been-tried) | 3 min 13 s | 165 s | 8 s with models loaded, 16–55 s on the first run |
+
+## Models and media
+
+Choose one speech model and, for **Speakers** mode, one speaker model. Sizes are approximate downloads. SaidBy can also reuse complete models from the local Hugging Face cache.
+
+| Speech model ID | Size | Languages |
+| --- | --- | --- |
+| `whisper-tiny`, `whisper-base`, `whisper-small`, `whisper-medium` | 78 MB, 148 MB, 486 MB, 1.5 GB | About 100 |
+| `whisper-large-v3-turbo` | 1.6 GB | About 100 |
+| `whisper-large-v3` | 3.1 GB | About 100 |
+| `cohere-transcribe-2`, `cohere-transcribe-2-nano` | 4.3 GB, 916 MB | 14 |
+
+Cohere supports Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese.
+
+| Speaker model ID | Size | When to use it |
+| --- | --- | --- |
+| `pyannote-community-1` | 34 MB | Included in the installers. Accepts a speaker count or a range. Downloading it separately requires accepting the [model terms](https://huggingface.co/pyannote/speaker-diarization-community-1) and using a Hugging Face read token. |
+| `nemotron-3-diarization` | 397 MB | Handles up to eight speakers and estimates the count automatically. Available without an account. |
+
+SaidBy reads **audio** in WAV, MP3, FLAC, OGG, Opus, AAC, M4A, WMA and AIFF files. For **video**, it reads the first audio track in MP4, MKV, MOV, AVI, WebM, M4V, WMV and FLV files and keeps timestamps aligned with the video.
+
+## Run from source
+
+From the repository root, use [uv](https://docs.astral.sh/uv/) to install the dependencies and launch the app. The project pins Python 3.13. PyAV includes FFmpeg.
 
 ```bash
 uv sync
-```
-
-```bash
 uv run speech-app
 ```
 
-1. **Models**: on first start the app asks you to pick a speech model and downloads it. Add a speaker model if you want to know who spoke.
-2. **Transcribe**: drop audio or video files onto the window (or choose them), pick *Text*, *Timestamps* or *Speakers*, and press the button. Files are processed one after another, with progress.
-3. **Result**: read the transcript, click any line to hear it, search, rename speakers, then *Save as* TXT, SRT, VTT, JSON, or a file for MAXQDA, ATLAS.ti or NVivo, or copy the text.
-
-Finished transcripts stay in the app until you remove them. Settings let you save a file automatically when a transcript is done, and on Apple Silicon Macs switch on the (still experimental) Apple GPU mode for Whisper, which is several times faster.
-
-If no native window can be opened (some Linux desktops), the same interface opens in the web browser instead; `uv run speech-app --browser` asks for that directly.
-
-### NVIDIA cards on Windows
-
-The installer contains everything for running on the processor. If the PC has a suitable NVIDIA card, the app offers an add-on that makes transcripts many times faster: one click, a 2.6 GB download from PyTorch, and a restart. It takes 4.1 GB on disk, survives updates of the app, and can be added or removed at any time under *Settings > Graphics acceleration*. If it ever fails to load, the app works without it and says why.
-
-- **Works with** cards from the GTX 900 series to the RTX 40 series that have at least 6 GB of memory, with driver 528.33 or newer.
-- **Does not work with** the RTX 50 series yet: the CUDA 12.6 build of PyTorch does not support it, and Whisper's engine cannot use the newer builds.
-- Uninstalling the app keeps your transcripts, models and the add-on in `%LOCALAPPDATA%\SpeechSpeakerRecognition` (the folder has the app's earlier name). Remove the add-on in the settings first, or delete that folder, to get the space back.
-
-### Intel graphics
-
-On Windows PCs with Intel graphics, such as those built into most Intel processors, the app can run a large part of Whisper and most of pyannote there. Nothing has to be installed or downloaded for it. It is chosen automatically when the graphics look faster than the processor and the NVIDIA add-on is not in use; *Settings > Graphics acceleration* changes that, and also lists the graphics hardware the app found. For a single job, use *Transcribe > More options > Run on*.
-
-Measured on a laptop with an i9-13900H and its built-in Iris Xe graphics, against the same laptop's processor:
-
-| | Gain from the graphics |
-|---|---|
-| A transcript with speakers, `whisper-large-v3-turbo` and pyannote | 2.3 times as fast |
-| Speakers with pyannote | 3.9 times as fast |
-| Speech with `whisper-large-v3-turbo` | 2.4 times as fast |
-| Speech with `whisper-large-v3` | 1.5 times as fast |
-| Speech with `whisper-small` | 1.3 times as fast |
-
-- **Choose `whisper-large-v3-turbo`** if you use Intel graphics: it gains most, because most of its work can be moved there.
-- Whisper tiny and base, Cohere and Nemotron stay on the processor. The app says so under the finished job.
-- Loading a model takes 5 to 7 seconds longer, and Whisper needs more memory: up to 6 GB for large-v3-turbo and 9 GB for large-v3.
-- If the graphics or their driver fail, the app continues on the processor.
-
-Only this one laptop has been tried. [specs/intel-gpu.md](specs/intel-gpu.md) has all measurements, the reasons behind the choices, and a command that compares the devices of your computer.
-
-## Models
-
-Every model runs locally. Sizes are download sizes.
-
-| Speech model | Size | Languages | Notes |
-|---|---|---|---|
-| `whisper-tiny` / `-base` / `-small` / `-medium` | 78 MB to 1.5 GB | about 100 | faster and less accurate the smaller they are |
-| `whisper-large-v3-turbo` | 1.6 GB | about 100 | close to large-v3, several times faster |
-| `whisper-large-v3` (default) | 3.1 GB | about 100 | the most accurate Whisper |
-| `cohere-transcribe-2` | 4.3 GB | 14 | best published accuracy in its languages; word timing built in |
-| `cohere-transcribe-2-nano` | 0.9 GB | 14 | small and fast |
-
-Cohere's 14 languages: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese.
-
-| Speaker model | Size | Notes |
-|---|---|---|
-| `pyannote-community-1` (default) | 34 MB | any number of speakers; accepts a speaker count. Shipped inside the installer; downloading it separately needs a free Hugging Face account |
-| `nemotron-3-diarization` | 397 MB | up to 8 speakers; cannot be given a speaker count. No account needed |
-
-A model already in this computer's Hugging Face cache is found and reused instead of being downloaded again.
-
-## Privacy
-
-- `speech_pipeline` switches off the usage tracking of pyannote.audio, ONNX Runtime and OpenVINO, and puts Hugging Face's libraries in offline mode, before any of them is loaded.
-- Models are only ever read from folders on disk. The pipeline never downloads anything.
-- Downloads happen in a separate helper process, started only by the *Download* button or `speech-pipeline models download`. It stops when the app is closed.
-- The NVIDIA add-on comes from PyTorch's own server, also only on request, and is used only if its SHA-256 matches the one built into the app. Looking for a card sends nothing anywhere.
-- *Check for updates* asks GitHub for the release feed. It sends no recordings or transcripts. SaidBy verifies the project's signature on the download before installing it.
-- The app's interface is served to its own window from `127.0.0.1` and is protected by a random key created at each start; it loads nothing from the internet.
+Use `uv run speech-app --browser` to open the interface in your default browser. For a CUDA source installation on Windows or Linux, use `uv sync --extra cuda` and `uv run --extra cuda speech-app`. Linux currently requires a source installation.
 
 ## Command line
 
+The following examples use the same two models throughout. Download them once on a connected machine. Neither download requires a Hugging Face account.
+
 ```bash
-uv run speech-pipeline models                                   # what exists, what is installed
 uv run speech-pipeline models download whisper-large-v3-turbo
 uv run speech-pipeline models download nemotron-3-diarization
-uv run speech-pipeline models download pyannote-community-1 --token hf_...
+uv run speech-pipeline models
 ```
+
+Replace `interview.mp4` with your recording. After setup, `--offline` keeps uv offline as well.
 
 ```bash
-uv run speech-pipeline process talk.mp4                         # speakers, writes talk.srt
-uv run speech-pipeline process talk.mp4 --mode timestamps       # subtitles without speakers
-uv run speech-pipeline process talk.mp4 --mode transcribe       # plain text, writes talk.txt
-uv run speech-pipeline process talk.mp4 -w cohere-transcribe-2 --diarization-model nemotron-3-diarization
-uv run speech-pipeline process talk.mp4 --language de --min-speakers 2 --max-speakers 4 -f json
-uv run speech-pipeline process talk.mp4 --start 600 --duration 300   # only minutes 10 to 15
-uv run speech-pipeline batch recordings/ --mode diarize         # every media file in a folder
-uv run speech-pipeline info talk.mp4
+uv run --offline speech-pipeline process interview.mp4 -w whisper-large-v3-turbo --mode transcribe
+uv run --offline speech-pipeline process interview.mp4 -w whisper-large-v3-turbo --mode timestamps -f vtt
+uv run --offline speech-pipeline process interview.mp4 -w whisper-large-v3-turbo --mode diarize --diarization-model nemotron-3-diarization -f json
+uv run --offline speech-pipeline batch recordings/ -w whisper-large-v3-turbo --mode timestamps
 ```
 
-| Mode | What runs | Output |
-|---|---|---|
-| `transcribe` | speech model | plain text (`txt`) |
-| `timestamps` | speech model with segment times | `srt` (default), `vtt`, `json`, `txt`, `maxqda`, `nvivo` |
-| `diarize` (default) | speech model with word times + speaker model | the same, with speaker labels |
+Use `--device cpu`, `--device intel` or `--device cuda` to select hardware explicitly. For a CUDA environment, keep `--extra cuda` on the `uv run` command. Add `--start 600 --duration 300` to `process` to transcribe minutes 10–15 while preserving the original timestamps.
 
-`maxqda` writes paragraphs starting with `[hh:mm:ss]`, which MAXQDA and ATLAS.ti turn into links to the recording; `nvivo` writes tab-separated timespan, speaker and text. The app explains the import under *Save as*.
-
-Audio: wav, mp3, flac, ogg, opus, aac, m4a, wma, aiff. Video: mp4, mkv, mov, avi, webm, m4v, wmv, flv (the first audio track is used, and times follow the video's timeline).
-
-Defaults can be set in a `.env` file; see [.env.example](.env.example).
+The CLI defaults to `diarize` with `whisper-large-v3` and `pyannote-community-1`. Set your own defaults in a `.env` file using [.env.example](.env.example). Run `uv run speech-pipeline process --help` for all options.
 
 ## Python API
+
+The Python API uses the same local model folders as the CLI. This example uses the two models downloaded above and writes subtitles with speaker labels.
 
 ```python
 from speech_pipeline import Config, SpeechPipeline
 
-pipeline = SpeechPipeline(Config(
+config = Config(
     mode="diarize",
     asr_model="whisper-large-v3-turbo",
     diarization_model="nemotron-3-diarization",
-))
-result = pipeline.process("talk.mp4", output_path="talk.srt")
-
-for segment in result.segments:
-    print(f"{segment.start:7.2f}  {segment.speaker}: {segment.text}")
-
-pipeline.configure(asr_model="cohere-transcribe-2")   # only what changed is reloaded
+)
+pipeline = SpeechPipeline(config)
+try:
+    result = pipeline.process("interview.mp4", output_path="interview.srt")
+    for segment in result.segments:
+        print(f"{segment.start:7.2f}  {segment.speaker}: {segment.text}")
+finally:
+    pipeline.close()
 ```
-
-## How it is built
-
-```
-speech_pipeline/          the engine, usable on its own
-  audio.py                decode any file once with PyAV (FFmpeg is inside its wheels)
-  catalog.py              the list of models: one entry per model
-  engines/                one small adapter per model family
-    base.py               the two interfaces: Transcriber and Diarizer
-    faster_whisper_asr.py   Whisper (CTranslate2)
-    cohere_asr.py           Cohere Transcribe 2 (transformers)
-    whisper_encoder.py      Whisper's encoder on Intel graphics (OpenVINO)
-    pyannote_diar.py        pyannote.audio 4
-    speaker_embeddings.py   its voice prints: once per stretch, also on Intel graphics
-    nemotron_diar.py        Nemotron 3 Diarization (transformers)
-  align.py                gives each word a speaker; the same for every model pair
-  assets/                 voice detector (fixes one in faster-whisper 1.2.1 that loses speech)
-  pipeline.py             decode -> speakers -> speech -> align -> result
-  devices.py              which devices this computer has, best first
-  intel.py                finds Intel graphics and runs networks there
-  intel_helper.py         the process that does so, apart from the app
-  store.py, download.py   where models live; the only code here that goes online
-  privacy.py              tracking and network switches
-speech_app/               the desktop app
-  core.py                 file queue, jobs, results, model downloads, settings
-  server.py               local server behind the window
-  updates.py              in-app updates on macOS (Sparkle) and Windows (WinSparkle)
-  _winsparkle.py          Windows library calls and installer version checks
-  graphics.py             lists the graphics hardware for the settings
-  nvidia.py               finds an NVIDIA card and loads the add-on on Windows
-  nvidia_install.py       downloads, checks and unpacks the add-on, in its own process
-  keep_awake.py           no sleep and no macOS App Nap while a job runs
-  web/                    the interface (plain HTML, CSS and JavaScript)
-packaging/                installer builds and releases
-benchmarks/               compares the devices of a computer
-```
-
-The pipeline only knows the two interfaces in `engines/base.py`, so models are swapped without touching it.
-
-**Add a model an existing engine can run:** one `ModelSpec` entry in `catalog.py`.
-
-**Add a new kind of model:** write a class with `load()` and `transcribe()` (or `diarize()`), then
-
-```python
-from speech_pipeline import catalog, engines
-
-engines.register("my-engine", "my_package.my_module:MyTranscriber")
-catalog.register(catalog.ModelSpec(id="my-model", kind=catalog.ASR, engine="my-engine", ...))
-```
-
-It then appears in the app, the command line and the API.
 
 ## Development
 
-```bash
-uv sync --group dev
-```
+Run `uv sync --group dev` and `uv run pytest` to test the project. The tests use stand-in models and generate small media files locally.
 
-```bash
-uv run pytest
-```
+- [Desktop app](speech_app/) handles the file queue, playback, local history and settings.
+- [Speech pipeline](speech_pipeline/) decodes media, transcribes speech and aligns words with speaker turns. Add models in the [catalogue](speech_pipeline/catalog.py) and implement new engines against the [engine interfaces](speech_pipeline/engines/base.py).
+- [Packaging guide](packaging/README.md) covers installers, model bundling, signed updates and release testing.
+- [Changelog](CHANGELOG.md) records changes between versions.
 
-The tests need no model, no internet and no FFmpeg: they build tiny media files with PyAV and use stand-in models. Windows and Linux with NVIDIA cards get the CUDA build of torch with `uv sync --extra cuda`.
+<details>
+<summary>Test coverage and known limits</summary>
 
-## What has been tried, and what has not
+The desktop installers have been tested on Windows 11 and Apple Silicon macOS. The Windows GPU measurements come from one laptop with Iris Xe graphics and an RTX 4090 Laptop GPU. Windows 10, Linux and other GPU configurations still need testing. On macOS, the native file chooser and drag and drop still need a manual check.
 
-- Tried on an Apple M5 Max: the interface (driven in a web browser), decoding of every listed format, Whisper (tiny and large-v3, processor and Apple GPU), in-app download, and the packaged macOS app and its disk image.
-- pyannote community-1 with its real weights and Whisper large-v3 on a 2:49 two-person radio interview.
-- The MAXQDA, ATLAS.ti and NVivo files follow those programs' import documentation; they have **not** been imported into the programs themselves.
-- On Windows 11 with an RTX 4090 Laptop GPU: the installer, the native window with its file chooser and drag and drop, a model download, the NVIDIA add-on, and transcripts with speakers on the processor and on the card (Whisper tiny and large-v3 turbo with pyannote and Nemotron, on a synthetic conversation of two voices).
-- On macOS the native window opens and loads the interface, but its file chooser and drag and drop have **not** been clicked through yet.
-- Cohere Transcribe 2 Nano was run with its real weights on short recordings, on the processor; its accuracy was not measured. The large Cohere model has only been run with randomly initialised weights, **not** with the real ones.
-- Intel graphics: on the Iris Xe of an i9-13900H with a driver of June 2023, with pyannote and with Whisper small, large-v3-turbo and large-v3 (large-v3 only from the source, the others also in the packaged app). Other Intel graphics have **not** been tried.
-- Linux, Windows 10 and other NVIDIA cards: not tried yet.
+Whisper and pyannote have been used together on real recordings. Cohere Transcribe 2 Nano has been tested with real weights on short recordings. Tests of the larger Cohere model used randomly initialized weights and do not establish transcription accuracy.
 
-## Coming from version 0.1
+</details>
 
-- FFmpeg is no longer needed or installed; `librosa`, `pydub` and `soundfile` are gone.
-- Models are downloaded explicitly (in the app, or `speech-pipeline models download`) instead of on first use.
-- `--whisper-model large-v3` and `WHISPER_MODEL` still work. `pyannote/speaker-diarization-3.1` is replaced by `pyannote-community-1`.
-- `HUGGINGFACE_TOKEN` is only used to download `pyannote-community-1`, not to run it.
-- `batch` processes each file in one piece, so speaker labels stay consistent over a whole file; `--chunk-length` is ignored.
-- Subtitle times are rounded to the millisecond instead of cut off.
+<details>
+<summary>Upgrading from version 0.1</summary>
 
-## Credits and licence
+Download models explicitly before first use. The older `--whisper-model large-v3` option and `WHISPER_MODEL` setting still work. Replace `pyannote/speaker-diarization-3.1` with `pyannote-community-1`. The CLI uses `HUGGINGFACE_TOKEN` only to download gated models.
 
-This project is MIT-licensed. It builds on Whisper (OpenAI), faster-whisper and CTranslate2, Cohere Transcribe 2 (Cohere Labs), pyannote.audio and speaker-diarization-community-1 (pyannote, CC BY 4.0), Nemotron 3 Diarization (NVIDIA, OpenMDW 1.1), PyTorch, OpenVINO (Intel), Hugging Face Transformers, PyAV with FFmpeg, and pywebview. Details are in [speech_app/THIRD_PARTY_NOTICES.md](speech_app/THIRD_PARTY_NOTICES.md) and on the app's About page.
+Batch processing now handles each recording as a whole to keep speaker labels consistent within the file. The CLI ignores `--chunk-length` and rounds subtitle times to the nearest millisecond.
+
+</details>
+
+## Licence
+
+SaidBy is available under the [MIT licence](LICENSE). The models and bundled libraries have their own licences. See [third-party notices](speech_app/THIRD_PARTY_NOTICES.md) for credits and terms.

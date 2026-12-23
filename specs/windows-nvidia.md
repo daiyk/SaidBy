@@ -37,7 +37,7 @@ Still open:
 Needs git, [uv](https://docs.astral.sh/uv/) and [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ```powershell
-git clone -b desktop-app https://github.com/daiyk/Speech-Speaker-Recognition.git
+git clone -b desktop-app https://github.com/daiyk/SaidBy.git
 ```
 
 ```powershell

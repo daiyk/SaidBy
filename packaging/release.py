@@ -4,8 +4,8 @@
     python packaging/release.py --version     only the version in the code
 
 The tag, the version in the code and in pyproject.toml, and the newest entry of
-CHANGELOG.md have to agree. The notes go to standard output; GitHub and the
-app's update window show them.
+CHANGELOG.md have to agree. The notes go to standard output for GitHub and
+the macOS update window.
 """
 
 from __future__ import annotations

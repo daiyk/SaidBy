@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 APP="SaidBy"
 BUNDLE="dist/${APP}.app"
-FEED="https://github.com/daiyk/Speech-Speaker-Recognition/releases/latest/download/appcast.xml"
+FEED="https://github.com/daiyk/SaidBy/releases/latest/download/appcast.xml"
 VERSION="$(uv run python -c 'import speech_pipeline; print(speech_pipeline.__version__)')"
 DMG="dist/SaidBy-${VERSION}-macos-$(uname -m).dmg"
 

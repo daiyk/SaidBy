@@ -184,6 +184,7 @@ function show(view) {
 }
 
 function renderNav(state) {
+  $('#update-pending').hidden = !state.app.updating;
   const active = state.models.filter((m) => m.download && m.download.state === 'downloading');
   const badge = $('#nav-downloads');
   badge.hidden = active.length === 0;
@@ -283,7 +284,8 @@ function renderOptions(state) {
 
   const ready = state.staged.filter((item) => !item.error).length;
   let reason = '';
-  if (!asr) reason = 'Download a speech model to begin.';
+  if (state.app.updating) reason = 'Wait for the update to finish.';
+  else if (!asr) reason = 'Download a speech model to begin.';
   else if (diarize && !diar) reason = 'Download a speaker model, or choose Text or Timestamps.';
   else if (!ready) reason = 'Add a file to begin.';
   const start = $('#start');

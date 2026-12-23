@@ -8,6 +8,7 @@
 # the user installs nothing else. Use the build scripts next to this file to
 # also produce the installer.
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -104,6 +105,11 @@ if licenses.is_file():
 addon = ROOT / "build" / "nvidia_addon.json"
 if sys.platform == "win32" and addon.is_file():
     datas.append((str(addon), "speech_app"))
+# Only keyed Windows builds ship WinSparkle, even if a previous build cached it.
+if sys.platform == "win32" and os.environ.get("SPARKLE_PUBLIC_KEY"):
+    datas.append((str(ROOT / "build" / "update.json"), "speech_app"))
+    for name in ("WinSparkle.dll", "COPYING", "COPYING.expat"):
+        datas.append((str(ROOT / "build" / "WinSparkle" / name), "speech_app/WinSparkle"))
 # Models to ship inside the app, prepared by packaging/bundle_models.py.
 bundled = ROOT / "build" / "bundled_models"
 if bundled.is_dir() and any(bundled.iterdir()):

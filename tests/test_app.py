@@ -416,7 +416,7 @@ class TestUpdates:
         monkeypatch.setattr("speech_app.core.webbrowser.open", opened.append)
         assert core.snapshot()["app"]["can_update"] is False
         core.check_for_updates()
-        assert opened == ["https://github.com/daiyk/Speech-Speaker-Recognition/releases"]
+        assert opened == ["https://github.com/daiyk/SaidBy/releases"]
 
     def test_no_update_while_work_is_running(self, core, wav, monkeypatch):
         import threading
@@ -450,6 +450,78 @@ class TestUpdates:
         from speech_app import updates
 
         assert updates.create(lambda: False) is None
+
+    def test_windows_install_waits_for_the_queue_and_rejects_new_work(self, core, wav, monkeypatch):
+        import threading
+        from unittest.mock import Mock
+
+        from speech_app import updates
+        from speech_app.core import UserError
+
+        core.updater = Mock(spec=updates.WinSparkleUpdater)
+        running, resume, finished = threading.Event(), threading.Event(), threading.Event()
+        original = FakeTranscriber.transcribe
+
+        def slow(self, *args, **kwargs):
+            running.set()
+            assert resume.wait(10)
+            return original(self, *args, **kwargs)
+
+        def install():
+            core.wait_for_update()
+            finished.set()
+
+        monkeypatch.setattr(FakeTranscriber, "transcribe", slow)
+        core.stage_files([str(wav)])
+        core.start(OPTIONS)
+        assert running.wait(10)
+        core.stage_files([str(wav)])
+        core.start(OPTIONS)
+        core.check_for_updates()
+        core.updater.check.assert_called_once()
+        threading.Thread(target=install, daemon=True).start()
+        try:
+            with core._changed:
+                assert core._changed.wait_for(lambda: core.snapshot()["app"]["updating"], 5)
+            assert not finished.is_set()
+            with pytest.raises(UserError, match="update"):
+                core.start(OPTIONS)
+            with pytest.raises(UserError, match="update"):
+                core.install_nvidia()
+            with pytest.raises(UserError, match="update"):
+                core.download_model("fake-asr")
+            with pytest.raises(UserError, match="update"):
+                core.restart()
+        finally:
+            resume.set()
+        assert finished.wait(10)
+        assert [j["status"] for j in core.snapshot()["jobs"]] == ["done", "done"]
+
+    def test_windows_install_waits_for_a_model_download(self, core, monkeypatch):
+        import threading
+
+        started, resume, idle = threading.Event(), threading.Event(), threading.Event()
+
+        def download(*args, **kwargs):
+            started.set()
+            assert resume.wait(10)
+
+        def install():
+            core.wait_for_update()
+            idle.set()
+
+        core.remove_model("fake-asr-b")
+        monkeypatch.setattr(core.store, "download", download)
+        core.download_model("fake-asr-b")
+        assert started.wait(5)
+        threading.Thread(target=install, daemon=True).start()
+        try:
+            with core._changed:
+                assert core._changed.wait_for(lambda: core.snapshot()["app"]["updating"], 5)
+            assert not idle.is_set()
+        finally:
+            resume.set()
+        assert idle.wait(5)
 
     @pytest.mark.skipif(sys.platform != "darwin", reason="Sparkle is for macOS")
     def test_the_restart_waits_for_running_work(self, monkeypatch):

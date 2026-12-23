@@ -4,7 +4,9 @@
 #ifndef AppVersion
   #error Pass the version with /DAppVersion=1.2.3
 #endif
-#define AppName "Speech Speaker Recognition"
+#define AppName "SaidBy"
+; The app's earlier name. An update removes its program file and shortcuts, below.
+#define OldName "Speech Speaker Recognition"
 
 [Setup]
 AppId={{6C1B7B0C-6E0B-4B0A-9E55-5A7C2B9A4D11}
@@ -14,9 +16,10 @@ AppVersion={#AppVersion}
 AppMutex=SpeechSpeakerRecognition
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
+UsePreviousGroup=no
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=Speech-Speaker-Recognition-{#AppVersion}-windows-setup
+OutputBaseFilename=SaidBy-{#AppVersion}-windows-setup
 SetupIconFile=..\build\icon.ico
 UninstallDisplayIcon={app}\{#AppName}.exe
 Compression=lzma2
@@ -36,6 +39,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 ; An update must not leave libraries of the previous version behind. The user's
 ; files are elsewhere, in %LOCALAPPDATA%\SpeechSpeakerRecognition.
 Type: filesandordirs; Name: "{app}\_internal"
+Type: files; Name: "{app}\{#OldName}.exe"
+Type: filesandordirs; Name: "{autoprograms}\{#OldName}"
+Type: files; Name: "{autodesktop}\{#OldName}.lnk"
 
 [Files]
 Source: "..\dist\{#AppName}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

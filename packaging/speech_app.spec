@@ -17,7 +17,7 @@ from PyInstaller.utils.hooks import (
 )
 
 ROOT = Path(SPECPATH).parent
-APP_NAME = "Speech Speaker Recognition"
+APP_NAME = "SaidBy"
 VERSION = re.search(
     r'^__version__ = "([^"]+)"$',
     (ROOT / "speech_pipeline" / "__init__.py").read_text(encoding="utf-8"),

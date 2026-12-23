@@ -4,7 +4,7 @@
 #
 # Needs uv (https://docs.astral.sh/uv/), Inno Setup 6 (https://jrsoftware.org/isinfo.php)
 # and the speaker model in packaging\bundled_models (see packaging\README.md).
-# Result: dist\Speech-Speaker-Recognition-<version>-windows-setup.exe
+# Result: dist\SaidBy-<version>-windows-setup.exe
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
@@ -42,4 +42,4 @@ Invoke-Step uv @("run", "pyinstaller", "packaging/speech_app.spec", "--noconfirm
 $version = uv run python packaging/release.py --version
 if ($LASTEXITCODE -ne 0) { throw "Could not read the version" }
 Invoke-Step $iscc @("/Qp", "/DAppVersion=$version", "packaging\installer.iss")
-Write-Host "Built dist\Speech-Speaker-Recognition-$version-windows-setup.exe"
+Write-Host "Built dist\SaidBy-$version-windows-setup.exe"

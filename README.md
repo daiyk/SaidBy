@@ -1,12 +1,13 @@
-# Speech Speaker Recognition
+# <img src="speech_app/web/icon.svg" alt="" width="40" align="top"> SaidBy
 
-Turn audio and video into text, subtitles, or a transcript that shows who
-spoke. Everything runs on your own computer: a desktop app for everyday use,
-and a command line and Python API underneath it.
+Transcripts that show who said what, made on your own computer. SaidBy turns
+audio and video into text, subtitles, or a transcript with speakers: a desktop
+app for everyday use, and a command line and Python API underneath it.
 
+- **Offline, on your own device.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is only used when you ask for it: to download a model or the NVIDIA add-on, or to check for a new version.
+- **Uses the graphics hardware you have.** On Windows, an NVIDIA card makes transcripts many times faster and the graphics built into Intel processors about twice as fast. On Apple Silicon Macs, Whisper can use the Apple GPU (still experimental). Without any of them, everything runs on the processor.
 - **No terminal needed.** Choose files, pick a model, press a button, save the result.
 - **Nothing else to install.** No FFmpeg, no Python setup for people using the installer.
-- **Offline and private.** Recordings and transcripts never leave the computer, and no usage statistics are sent. The internet is only used when you ask for it: to download a model or the NVIDIA add-on, or to check for a new version.
 - **Models are interchangeable.** Whisper, Cohere Transcribe 2, pyannote and NVIDIA Nemotron can be mixed freely, and new ones are added in one place.
 
 ## The desktop app
@@ -39,7 +40,7 @@ The installer contains everything for running on the processor. If the PC has a 
 
 - **Works with** cards from the GTX 900 series to the RTX 40 series that have at least 6 GB of memory, with driver 528.33 or newer.
 - **Does not work with** the RTX 50 series yet: the CUDA 12.6 build of PyTorch does not support it, and Whisper's engine cannot use the newer builds.
-- Uninstalling the app keeps your transcripts, models and the add-on in `%LOCALAPPDATA%\SpeechSpeakerRecognition`. Remove the add-on in the settings first, or delete that folder, to get the space back.
+- Uninstalling the app keeps your transcripts, models and the add-on in `%LOCALAPPDATA%\SpeechSpeakerRecognition` (the folder has the app's earlier name). Remove the add-on in the settings first, or delete that folder, to get the space back.
 
 ### Intel graphics
 

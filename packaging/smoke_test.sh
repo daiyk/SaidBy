@@ -9,7 +9,7 @@ VERSION="${1:?version}"
 PORT="${PORT:-18765}"
 DATA="$(mktemp -d)"
 SPEECH_APP_DATA_DIR="${DATA}" \
-    "dist/Speech Speaker Recognition.app/Contents/MacOS/Speech Speaker Recognition" \
+    "dist/SaidBy.app/Contents/MacOS/SaidBy" \
     --server --no-session --port "${PORT}" >"${DATA}/output.txt" 2>&1 &
 PID=$!
 trap 'kill "${PID}" 2>/dev/null || true' EXIT

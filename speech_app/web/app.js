@@ -1019,6 +1019,7 @@ function renderAbout(state) {
   setHTML($('#about'), `
     <div class="card panel">
       <h2>${esc(state.app.name)}</h2>
+      <p>Transcripts that show who said what, made on your own computer.</p>
       <p>Version ${esc(state.app.version)}</p>
       <p><button class="btn small" data-check-updates>${state.app.can_update ? 'Check for updates' : 'Open the download page'}</button></p>
       <p>Everything runs on this computer. Your recordings and transcripts are never uploaded, and the app sends no usage statistics. The internet is only used when you ask for it: to download a model or an add-on, or to check for a new version.</p>

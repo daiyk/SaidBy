@@ -46,7 +46,7 @@ def _hold_linux(reason: str) -> Callable[[], None]:
         [
             "systemd-inhibit",
             "--what=idle:sleep",
-            "--who=Speech Speaker Recognition",
+            "--who=SaidBy",
             f"--why={reason}",
             "tail",
             f"--pid={os.getpid()}",

@@ -13,4 +13,5 @@ The entry of a version is shown on its GitHub release and in the app's update wi
 - Whisper no longer adds words after the end of a recording, and Whisper large-v3 gets caught in repetitions far less. Such recordings are also finished much sooner.
 - Closing the app stops a running model download. It continues from there the next time.
 - The "Drop to add" message no longer stays on the screen after dropping files.
+- The app is now called **SaidBy**. Your transcripts, settings and downloaded models stay as they are.
 - A new icon: a transcript in which two speakers take turns. The app, its window, its installers and the sidebar all show the same one.

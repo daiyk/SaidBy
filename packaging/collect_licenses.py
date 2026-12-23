@@ -9,7 +9,7 @@ from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE")
+NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "THIRD-PARTY")
 SKIP = {
     "speech-speaker-recognition",
     "pyinstaller",
@@ -18,6 +18,7 @@ SKIP = {
     "black",
     "flake8",
     "mypy",
+    "openvino-telemetry",  # left out of the app, see speech_app.spec
 }
 
 
@@ -26,10 +27,12 @@ def licence_texts(distribution: metadata.Distribution) -> list[str]:
     for file in distribution.files or []:
         name = Path(str(file)).name.upper()
         inside = ".dist-info" in str(file)
-        if inside and any(name.startswith(prefix) for prefix in NAMES):
+        if inside and any(wanted in name for wanted in NAMES):
             try:
-                texts.append(file.read_text())
-            except (OSError, UnicodeDecodeError):
+                path = Path(str(file.locate()))
+                # A name in an older encoding must not cost us the whole text.
+                texts.append(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
                 pass
     return [text.strip() for text in texts if text and text.strip()]
 

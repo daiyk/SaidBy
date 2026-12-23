@@ -22,6 +22,9 @@ dependencies = [
     "torchcodec==0.17.*",
     "numpy>=2",
 
+    # Runs parts of the models on Intel graphics, which torch and CTranslate2 cannot.
+    "openvino>=2026.5.1,<2027; sys_platform != 'darwin'",
+
     # Model downloads, started by the user only
     "huggingface-hub",
 

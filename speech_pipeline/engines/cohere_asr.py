@@ -96,12 +96,12 @@ class CohereTranscriber(Transcriber):
         # The weights are stored as bfloat16, which only NVIDIA cards run well.
         # float16 is not an option: the model's normalisation constants
         # underflow in it.
-        dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+        dtype = torch.bfloat16 if self.torch_device == "cuda" else torch.float32
         self._processor = AutoProcessor.from_pretrained(folder, local_files_only=True)
         model = AutoModelForSpeechSeq2Seq.from_pretrained(
             folder, local_files_only=True, dtype=dtype
         )
-        self._model = model.to(self.device).eval()
+        self._model = model.to(self.torch_device).eval()
 
         extractor = self._processor.feature_extractor
         # Longer inputs would be split again by the processor, into one batch
@@ -139,7 +139,7 @@ class CohereTranscriber(Transcriber):
             for first, last in split_at_quiet_points(audio.samples, rate, self._window)
             if (last - first) / rate >= _MIN_PIECE_SECONDS
         ]
-        batch_size = _BATCH_SIZE.get(self.device, 2)
+        batch_size = _BATCH_SIZE.get(self.torch_device, 2)
         want_times = times != TIMES_NONE
         segments: List[Segment] = []
 

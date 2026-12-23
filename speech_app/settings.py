@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from speech_pipeline import catalog
 from speech_pipeline.config import MODE_DIARIZE, PIPELINE_MODES
+from speech_pipeline.devices import DEVICES
 from speech_pipeline.export import TRANSCRIPT_FORMATS
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,7 @@ class Settings:
             self.mode = MODE_DIARIZE
         if self.auto_save_format not in TRANSCRIPT_FORMATS:
             self.auto_save_format = "srt"
-        if self.device not in ("auto", "cpu", "cuda", "mps"):
+        if self.device not in ("auto", *DEVICES):
             self.device = "auto"
         for name, kind in (("asr_model", catalog.ASR), ("diarization_model", catalog.DIARIZATION)):
             value = getattr(self, name)

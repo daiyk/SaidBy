@@ -35,11 +35,33 @@ If no native window can be opened (some Linux desktops), the same interface open
 
 ### NVIDIA cards on Windows
 
-The installer contains everything for running on the processor. If the PC has a suitable NVIDIA card, the app offers an add-on that makes transcripts many times faster: one click, a 2.6 GB download from PyTorch, and a restart. It takes 4.1 GB on disk, survives updates of the app, and can be added or removed at any time under *Settings > NVIDIA graphics card*. If it ever fails to load, the app uses the processor and says why.
+The installer contains everything for running on the processor. If the PC has a suitable NVIDIA card, the app offers an add-on that makes transcripts many times faster: one click, a 2.6 GB download from PyTorch, and a restart. It takes 4.1 GB on disk, survives updates of the app, and can be added or removed at any time under *Settings > NVIDIA graphics card*. If it ever fails to load, the app works without it and says why.
 
 - **Works with** cards from the GTX 900 series to the RTX 40 series that have at least 6 GB of memory, with driver 528.33 or newer.
 - **Does not work with** the RTX 50 series yet: the CUDA 12.6 build of PyTorch does not support it, and Whisper's engine cannot use the newer builds.
 - Uninstalling the app keeps your transcripts, models and the add-on in `%LOCALAPPDATA%\SpeechSpeakerRecognition`. Remove the add-on in the settings first, or delete that folder, to get the space back.
+
+### Intel graphics
+
+On Windows PCs with Intel graphics, such as those built into most Intel processors, the app can run a large part of Whisper and most of pyannote there. Nothing has to be installed or downloaded for it. It is chosen automatically when the graphics look faster than the processor and the NVIDIA add-on is not in use; *Transcribe > More options > Run on* changes that.
+
+Measured on a laptop with an i9-13900H and its built-in Iris Xe graphics, against the same laptop's processor:
+
+| | Gain from the graphics |
+|---|---|
+| A transcript with speakers, `whisper-large-v3-turbo` and pyannote | 2.3 times as fast |
+| Speakers with pyannote | 3.9 times as fast |
+| Speech with `whisper-large-v3-turbo` | 2 times as fast |
+| Speech with `whisper-large-v3` | about 1.4 times as fast |
+| Speech with `whisper-small` | 1.3 times as fast |
+
+- **Choose `whisper-large-v3-turbo`** if you use Intel graphics: it gains most, because most of its work can be moved there.
+- The gain with `whisper-large-v3` holds while no passage has to be decoded again. This model sometimes gets caught in repetitions, on any device, and such a passage then takes many times longer.
+- Whisper tiny and base, Cohere and Nemotron stay on the processor. The app says so under the finished job.
+- Loading a model takes 5 to 7 seconds longer, and Whisper needs more memory: up to 6 GB for large-v3-turbo and 9 GB for large-v3.
+- If the graphics or their driver fail, the app continues on the processor.
+
+Only this one laptop has been tried. [specs/intel-gpu.md](specs/intel-gpu.md) has all measurements, the reasons behind the choices, and a command that compares the devices of your computer.
 
 ## Models
 
@@ -64,7 +86,7 @@ A model already in this computer's Hugging Face cache is found and reused instea
 
 ## Privacy
 
-- `speech_pipeline` switches off the usage tracking of pyannote.audio and ONNX Runtime, and puts Hugging Face's libraries in offline mode, before any of them is loaded.
+- `speech_pipeline` switches off the usage tracking of pyannote.audio, ONNX Runtime and OpenVINO, and puts Hugging Face's libraries in offline mode, before any of them is loaded.
 - Models are only ever read from folders on disk. The pipeline never downloads anything.
 - Downloads happen in a separate helper process, started only by the *Download* button or `speech-pipeline models download`. It stops when the app is closed.
 - The NVIDIA add-on comes from PyTorch's own server, also only on request, and is used only if its SHA-256 matches the one built into the app. Looking for a card sends nothing anywhere.
@@ -131,11 +153,16 @@ speech_pipeline/          the engine, usable on its own
     base.py               the two interfaces: Transcriber and Diarizer
     faster_whisper_asr.py   Whisper (CTranslate2)
     cohere_asr.py           Cohere Transcribe 2 (transformers)
+    whisper_encoder.py      Whisper's encoder on Intel graphics (OpenVINO)
     pyannote_diar.py        pyannote.audio 4
+    speaker_embeddings.py   its voice prints: once per stretch, also on Intel graphics
     nemotron_diar.py        Nemotron 3 Diarization (transformers)
   align.py                gives each word a speaker; the same for every model pair
   assets/                 voice detector (fixes one in faster-whisper 1.2.1 that loses speech)
   pipeline.py             decode -> speakers -> speech -> align -> result
+  devices.py              which devices this computer has, best first
+  intel.py                finds Intel graphics and runs networks there
+  intel_helper.py         the process that does so, apart from the app
   store.py, download.py   where models live; the only code here that goes online
   privacy.py              tracking and network switches
 speech_app/               the desktop app
@@ -147,6 +174,7 @@ speech_app/               the desktop app
   keep_awake.py           no sleep and no macOS App Nap while a job runs
   web/                    the interface (plain HTML, CSS and JavaScript)
 packaging/                installer builds and releases
+benchmarks/               compares the devices of a computer
 ```
 
 The pipeline only knows the two interfaces in `engines/base.py`, so models are swapped without touching it.
@@ -183,7 +211,8 @@ The tests need no model, no internet and no FFmpeg: they build tiny media files 
 - The MAXQDA, ATLAS.ti and NVivo files follow those programs' import documentation; they have **not** been imported into the programs themselves.
 - On Windows 11 with an RTX 4090 Laptop GPU: the installer, the native window with its file chooser and drag and drop, a model download, the NVIDIA add-on, and transcripts with speakers on the processor and on the card (Whisper tiny and large-v3 turbo with pyannote and Nemotron, on a synthetic conversation of two voices).
 - On macOS the native window opens and loads the interface, but its file chooser and drag and drop have **not** been clicked through yet.
-- The Cohere adapter was run with randomly initialised weights, which checks the code paths but not accuracy. It has **not** been run with the real model yet.
+- Cohere Transcribe 2 Nano was run with its real weights on short recordings, on the processor; its accuracy was not measured. The large Cohere model has only been run with randomly initialised weights, **not** with the real ones.
+- Intel graphics: on the Iris Xe of an i9-13900H with a driver of June 2023, with pyannote and with Whisper small, large-v3-turbo and large-v3 (large-v3 only from the source, the others also in the packaged app). Other Intel graphics have **not** been tried.
 - Linux, Windows 10 and other NVIDIA cards: not tried yet.
 
 ## Coming from version 0.1
@@ -197,4 +226,4 @@ The tests need no model, no internet and no FFmpeg: they build tiny media files 
 
 ## Credits and licence
 
-This project is MIT-licensed. It builds on Whisper (OpenAI), faster-whisper and CTranslate2, Cohere Transcribe 2 (Cohere Labs), pyannote.audio and speaker-diarization-community-1 (pyannote, CC BY 4.0), Nemotron 3 Diarization (NVIDIA, OpenMDW 1.1), PyTorch, Hugging Face Transformers, PyAV with FFmpeg, and pywebview. Details are in [speech_app/THIRD_PARTY_NOTICES.md](speech_app/THIRD_PARTY_NOTICES.md) and on the app's About page.
+This project is MIT-licensed. It builds on Whisper (OpenAI), faster-whisper and CTranslate2, Cohere Transcribe 2 (Cohere Labs), pyannote.audio and speaker-diarization-community-1 (pyannote, CC BY 4.0), Nemotron 3 Diarization (NVIDIA, OpenMDW 1.1), PyTorch, OpenVINO (Intel), Hugging Face Transformers, PyAV with FFmpeg, and pywebview. Details are in [speech_app/THIRD_PARTY_NOTICES.md](speech_app/THIRD_PARTY_NOTICES.md) and on the app's About page.

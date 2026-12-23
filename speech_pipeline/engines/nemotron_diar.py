@@ -28,7 +28,7 @@ class NemotronDiarizer(Diarizer):
         folder = str(self.model_dir)
         self._processor = AutoProcessor.from_pretrained(folder, local_files_only=True)
         model = AutoModelForAudioFrameClassification.from_pretrained(folder, local_files_only=True)
-        self._model = model.to(self.device).eval()
+        self._model = model.to(self.torch_device).eval()
 
     def close(self) -> None:
         self._model = None

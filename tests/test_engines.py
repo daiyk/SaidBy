@@ -392,6 +392,17 @@ class TestCohereAdapter:
         words = attach_words("Hi", [("Hi", 0.0, 0.2), ("extra", 0.2, 0.4)], spaced=True)
         assert [w.text for w in words] == ["Hi", " extra"]
 
+    def test_it_stays_on_the_processor_with_intel_graphics(self, tmp_path):
+        with patch("transformers.AutoProcessor.from_pretrained") as processor, patch(
+            "transformers.AutoModelForSpeechSeq2Seq.from_pretrained"
+        ) as model:
+            processor.return_value.feature_extractor = SimpleNamespace(
+                max_audio_clip_s=35, overlap_chunk_second=5
+            )
+            engine = engines.create(catalog.get("cohere-transcribe-2"), tmp_path, "intel")
+            engine.load()
+        model.return_value.to.assert_called_once_with("cpu")
+
     def test_unsupported_language_is_refused(self, tmp_path):
         engine = engines.create(catalog.get("cohere-transcribe-2"), tmp_path, "cpu")
         engine._model, engine._processor = Mock(), Mock()
@@ -430,7 +441,8 @@ class TestNemotronAdapter:
     def test_turns_come_out_in_seconds(self, model_dir):
         rng = np.random.default_rng(0)
         audio = Audio(rng.normal(0, 0.1, 16000 * 40).astype(np.float32))
-        engine = engines.create(catalog.get("nemotron-3-diarization"), model_dir, "cpu")
+        # Stays on the processor when the computer has Intel graphics.
+        engine = engines.create(catalog.get("nemotron-3-diarization"), model_dir, "intel")
         engine.load()
         progress = []
         result = engine.diarize(audio, max_speakers=3, ctx=RunContext(progress=progress.append))

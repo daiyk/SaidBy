@@ -83,7 +83,7 @@ class SpeechPipeline:
             asr_model: Speech model override, a catalogue id such as
                 ``whisper-large-v3`` or ``cohere-transcribe-2``
             diarization_model: Speaker model override
-            device: 'cpu', 'cuda', 'mps' or None for the best available
+            device: 'cpu', 'cuda', 'mps', 'intel' or None for the best available
             mode: Pipeline mode override ('transcribe', 'timestamps', 'diarize')
             store: Where models are looked up (default: the standard folders)
             load: Load the models now; pass False to call ``load()`` later
@@ -139,8 +139,8 @@ class SpeechPipeline:
             self.config.diarization_model = diarization_model
         self.config.validate()
         if device is not None and device != self._requested_device:
-            self._requested_device = device
             self.device = resolve_device(device)
+            self._requested_device = device
         self._drop_stale_engines()
         if load:
             self.load()

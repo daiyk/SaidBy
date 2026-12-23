@@ -85,6 +85,21 @@ CUDA 13 builds, so the add-on does not cover those cards yet.
 `pyproject.toml` declares the `cuda` extra and the `packaging` group as conflicting.
 Without that, `uv.lock` gives the installer build the 2.6 GB CUDA package as well.
 
+## Intel graphics
+
+The Windows app contains the part of [OpenVINO](https://github.com/openvinotoolkit/openvino)
+that runs networks on Intel graphics, about 70 MB. `speech_app.spec` picks its files by
+name, because the parts for other hardware and other file formats are 190 MB more. The
+graphics driver itself comes with Windows or from Intel, so there is nothing to download.
+The app starts itself with `--intel-helper` for everything that touches the graphics; why,
+and what it gains, is in [specs/intel-gpu.md](../specs/intel-gpu.md).
+
+`openvino_telemetry`, which OpenVINO's package brings along and which reports usage to
+Google, is left out on purpose. After an update of OpenVINO, try a built app on a
+PC with Intel graphics: *Run on* must offer them, and a short transcript with speakers
+(Whisper small or larger, and pyannote) must finish there without a note that a model
+runs on the processor.
+
 ## What has been tried
 
 * macOS: the app bundle (973 MB) and the disk image (368 MB) were built on
@@ -108,9 +123,12 @@ Without that, `uv.lock` gives the installer build the 2.6 GB CUDA package as wel
   took 165 s on the processor and 8 s on the card (16 to 55 s the first time after a
   start). Run from the source, a cancelled and a damaged download and three kinds of
   broken add-on left a working app. A full disk was only simulated in the tests.
+* Intel graphics: with the packaged app folder (1.1 GB; not installed through a new
+  installer) on the same laptop's Iris Xe. A transcript with speakers used the graphics for
+  both models, and closing the app during a job left no error window and no process behind.
 * Not tried on Windows: the GitHub workflow, Windows 10, a PC that really has no
   NVIDIA card (the card was hidden from the driver instead), and any other card.
-* Linux: the scripts are written but have **not** been run yet.
+* Linux: there is no build script, and nothing has been built yet.
 
 ## Shipping models inside the app
 

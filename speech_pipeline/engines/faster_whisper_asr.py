@@ -10,8 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any, List, Optional
 
-from .. import privacy
+import numpy as np
+
+from .. import intel, privacy
 from ..audio import Audio
+from . import whisper_encoder
 from .base import (
     TIMES_SEGMENT,
     TIMES_WORD,
@@ -73,6 +76,7 @@ class WhisperTranscriber(Transcriber):
         super().__init__(*args, **kwargs)
         self._model: Any = None
         self._on_cpu_instead = False
+        self._encoder: Optional[intel.Network] = None
 
     @property
     def device_note(self) -> Optional[str]:
@@ -81,7 +85,9 @@ class WhisperTranscriber(Transcriber):
                 "Whisper runs on the processor. Its Apple GPU support is experimental "
                 "and can be switched on in the settings."
             )
-        return None
+        if self._encoder is not None:
+            return None
+        return super().device_note
 
     def load(self) -> None:
         if self.device == "cuda" and sys.platform == "win32":
@@ -123,9 +129,48 @@ class WhisperTranscriber(Transcriber):
                 )
         self._on_cpu_instead = self.device == "mps"
         self._model = open_model("cpu", "int8")
+        if self.device == "intel":
+            self._move_encoder()
+
+    def _move_encoder(self) -> None:
+        """Run the encoder on the Intel graphics, the rest on the processor."""
+        try:
+            gpu = intel.find()
+            if gpu is None:
+                raise RuntimeError("none found")
+            file = self.model_dir.absolute() / "model.bin"
+            if not whisper_encoder.is_worthwhile(whisper_encoder.read_weights(file)):
+                return
+            builder = "speech_pipeline.engines.whisper_encoder:build"
+            self._encoder = intel.Network(gpu, builder, str(file))
+        except Exception as exc:
+            logger.warning("Whisper cannot use the Intel graphics: %s", exc)
+            return
+
+        import ctranslate2
+
+        on_processor = self._model.encode
+
+        def encode(features: np.ndarray) -> Any:
+            if self._encoder is not None:
+                try:
+                    one = features.reshape(1, *features.shape[-2:]).astype(np.float32)
+                    return ctranslate2.StorageView.from_array(self._encoder(one))
+                except Exception as exc:
+                    logger.warning("The Intel graphics failed (%s); using the processor.", exc)
+                    self._drop_encoder()
+            return on_processor(features)
+
+        self._model.encode = encode
+
+    def _drop_encoder(self) -> None:
+        if self._encoder is not None:
+            self._encoder.close()
+        self._encoder = None
 
     def close(self) -> None:
         self._model = None
+        self._drop_encoder()
 
     def transcribe(
         self,

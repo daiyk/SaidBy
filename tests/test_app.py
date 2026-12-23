@@ -94,6 +94,23 @@ class TestJobs:
         assert loaded["result"]["segments"][0]["start"] == pytest.approx(1.1)
         assert FakeTranscriber.instances[-1].calls[-1]["seconds"] == pytest.approx(1.5)
 
+    def test_a_device_that_is_gone_does_not_stop_a_job(self, core, wav):
+        core._devices = None  # the app is still looking
+        job = run_one(core, wav, device="intel")
+        assert job["status"] == "done" and FakeTranscriber.instances[-1].device != "intel"
+
+    def test_a_finished_job_says_what_stayed_on_the_processor(self, core, wav, monkeypatch):
+        from speech_pipeline.intel import IntelGpu
+
+        assert run_one(core, wav)["summary"]["note"] == ""
+        monkeypatch.setattr("speech_pipeline.intel.find", lambda: IntelGpu("GPU.0", "Iris Xe", 4608.0))
+        core._devices = ["intel", "cpu"]
+        note = run_one(core, wav, device="intel")["summary"]["note"]
+        assert note == (
+            "Fake Asr runs on the processor: it does not use Intel graphics. "
+            "Fake Diar runs on the processor: it does not use Intel graphics."
+        )
+
     def test_models_stay_loaded_between_jobs(self, core, wav):
         run_one(core, wav)
         run_one(core, wav)

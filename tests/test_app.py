@@ -650,15 +650,24 @@ class TestServer:
         assert list(paths.uploads_dir().iterdir()) == []  # the copy is removed with it
 
     def test_waiting_for_changes(self, server, core):
-        _, data = self.request(server, "GET", "/api/state")
-        revision = json.loads(data)["rev"]
-        started = time.time()
         import threading
 
-        threading.Timer(0.2, lambda: core.update_settings({"auto_save": True})).start()
-        _, data = self.request(server, "GET", f"/api/state?since={revision}")
-        assert json.loads(data)["settings"]["auto_save"] is True
-        assert 0.1 < time.time() - started < 5
+        _, data = self.request(server, "GET", "/api/state")
+        state = json.loads(data)
+        assert state["settings"]["auto_save"] is False
+        update = threading.Timer(0.2, lambda: core.update_settings({"auto_save": True}))
+        deadline = time.monotonic() + 5
+        update.start()
+        try:
+            # Device detection can wake the poll first. Follow each revision like the UI.
+            while not state["settings"]["auto_save"] and time.monotonic() < deadline:
+                revision = state["rev"]
+                _, data = self.request(server, "GET", f"/api/state?since={revision}")
+                state = json.loads(data)
+                assert state["rev"] > revision
+            assert state["settings"]["auto_save"] is True
+        finally:
+            update.join()
 
 
 def test_install_helper_marks_a_model(fakes):

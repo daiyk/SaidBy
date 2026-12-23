@@ -123,7 +123,7 @@ jobs:
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
-          ./packaging/sign_release.sh "dist/Speech-Speaker-Recognition-$VERSION-macos-arm64.dmg" \
+          ./packaging/sign_release.sh "dist/SaidBy-$VERSION-macos-arm64.dmg" \
             "$RUNNER_TEMP/notes.md" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" dist/release
 
       - uses: actions/upload-artifact@v7

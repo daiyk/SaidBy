@@ -1,7 +1,7 @@
 [project]
 name = "speech-speaker-recognition"
 version = "0.3.0"
-description = "Offline speech recognition and speaker diarization, as a desktop app and a command line tool"
+description = "SaidBy: transcripts that show who said what, made offline on your own computer. A desktop app and a command line tool"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [

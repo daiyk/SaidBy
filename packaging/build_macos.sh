@@ -3,7 +3,7 @@
 #
 #   ./packaging/build_macos.sh
 #
-# Result: dist/Speech-Speaker-Recognition-<version>-macos-arm64.dmg
+# Result: dist/SaidBy-<version>-macos-arm64.dmg
 #
 # Optional environment variables:
 #   SPARKLE_PUBLIC_KEY     include in-app updates that trust this key. Without
@@ -14,11 +14,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="Speech Speaker Recognition"
+APP="SaidBy"
 BUNDLE="dist/${APP}.app"
 FEED="https://github.com/daiyk/Speech-Speaker-Recognition/releases/latest/download/appcast.xml"
 VERSION="$(uv run python -c 'import speech_pipeline; print(speech_pipeline.__version__)')"
-DMG="dist/Speech-Speaker-Recognition-${VERSION}-macos-$(uname -m).dmg"
+DMG="dist/SaidBy-${VERSION}-macos-$(uname -m).dmg"
 
 # PyInstaller imports the libraries while it inspects them. Keep them from
 # reporting usage or going online from the build machine.

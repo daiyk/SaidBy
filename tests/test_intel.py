@@ -248,6 +248,18 @@ class TestNetwork:
         (tmp_path / "builders_for_tests.py").write_text(BUILDERS)
         monkeypatch.setenv("PYTHONPATH", str(tmp_path))
 
+    @pytest.mark.parametrize(
+        "device,config", [(STAND_IN.device, {"INFERENCE_PRECISION_HINT": "f32"}), (STRONG.device, {})]
+    )
+    def test_only_the_cpu_stand_in_requires_float32(self, device, config):
+        from speech_pipeline.intel_helper import Worker
+
+        worker = Worker()
+        worker._core = Mock()
+        with patch.object(whisper_encoder, "build") as build:
+            worker.load(device, "speech_pipeline.engines.whisper_encoder:build", "model.bin")
+        worker._core.compile_model.assert_called_once_with(build.return_value, device, config)
+
     def test_a_batch_of_inputs(self):
         network = Network(STAND_IN, "builders_for_tests:model", "relu")
         first = network(np.array([[1, -1], [-2, 2], [3, 3]], np.float32))

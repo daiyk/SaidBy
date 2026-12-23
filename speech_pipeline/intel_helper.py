@@ -42,7 +42,10 @@ class Worker:
         """Get a network from ``builder`` ("module:function") and prepare it."""
         module, function = builder.split(":")
         model = getattr(import_module(module), function)(*args)
-        self._request = self._core.compile_model(model, device).create_infer_request()
+        # The CPU stands in for graphics in comparisons with FP32 reference models.
+        # OpenVINO otherwise selects BF16 or FP16 on CPUs that support it.
+        config = {"INFERENCE_PRECISION_HINT": "f32"} if device == "CPU" else {}
+        self._request = self._core.compile_model(model, device, config).create_infer_request()
 
     def run(self, batch: np.ndarray) -> np.ndarray:
         results = [self._request.infer([one[None]])[0] for one in batch]

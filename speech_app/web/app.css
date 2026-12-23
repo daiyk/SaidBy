@@ -364,6 +364,12 @@ mark { background: #ffe58a; color: #1b1c20; border-radius: 3px; padding: 0 1px; 
 .setting .grow small.bad, .panel > p.bad { color: var(--bad); }
 .offer { max-width: none; padding: 8px 20px; margin-bottom: 22px; }
 .setting .grow small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.setting .grow strong { display: block; }
+.setting small.lines { white-space: pre-line; }
+.choice { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.choice input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.choice.off { cursor: default; }
+.choice.off strong { color: var(--muted); }
 .setting select, .setting input[type="text"], .setting input[type="password"] { width: 220px; }
 .switch { position: relative; width: 40px; height: 23px; flex: none; }
 .switch input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }

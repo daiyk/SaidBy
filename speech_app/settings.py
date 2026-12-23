@@ -24,8 +24,10 @@ class Settings:
     asr_model: str = ""
     diarization_model: str = ""
     language: str = "auto"
-    device: str = "auto"
     speaker_label: str = "Speaker"
+
+    # What jobs run on, unless another choice is made for a job
+    device: str = "auto"
 
     # Save a transcript file as soon as a job finishes
     auto_save: bool = False

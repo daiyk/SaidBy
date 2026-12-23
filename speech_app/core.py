@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from speech_pipeline import __version__, catalog
+from speech_pipeline import __version__, catalog, intel
 from speech_pipeline.audio import (
     AUDIO_EXTENSIONS,
     MEDIA_EXTENSIONS,
@@ -50,7 +50,7 @@ from speech_pipeline.store import (
     store_summary,
 )
 
-from . import APP_NAME, nvidia, paths, updates
+from . import APP_NAME, graphics, nvidia, paths, updates
 from . import settings as settings_module
 from .keep_awake import keep_awake
 
@@ -199,6 +199,8 @@ class AppCore:
         self._downloads: Dict[str, Download] = {}
         self._model_rows: Optional[List[Dict[str, Any]]] = None
         self._devices: Optional[List[str]] = None
+        self._graphics: List[Dict[str, Any]] = []  # what is built in, usable or not
+        self._device_names: Dict[str, str] = {}
         self._queue: "queue.Queue[str]" = queue.Queue()
         self._pipeline: Any = None
         # Held by the worker while a job uses the loaded models.
@@ -242,6 +244,7 @@ class AppCore:
                 "settings": self.settings.public(),
                 "selection": self._selection(models),
                 "devices": self._devices,
+                "graphics": {"hardware": self._graphics, "names": self._device_names},
                 "nvidia": self.nvidia.public(self.settings.nvidia_offer_dismissed),
                 "models": models,
                 "staged": list(self._staged),
@@ -284,6 +287,7 @@ class AppCore:
         }
 
     def _detect_devices(self) -> None:
+        self._graphics = graphics.detect()
         try:
             self.nvidia.prepare()
         except Exception:  # the built-in PyTorch still works
@@ -297,9 +301,27 @@ class AppCore:
         except Exception as exc:  # the app still works on the CPU
             logger.warning("Could not detect devices: %s", exc)
             devices = ["cpu"]
+        names = self._names_of(devices)
         with self._lock:
-            self._devices = devices
+            self._devices, self._device_names = devices, names
         self._notify()
+
+    def _names_of(self, devices: List[str]) -> Dict[str, str]:
+        """What the graphics are called that the models can run on."""
+        names = {}
+        try:
+            if "cuda" in devices:
+                import torch
+
+                names["cuda"] = graphics.clean_name(torch.cuda.get_device_name(0))
+            gpu = intel.find() if "intel" in devices else None
+            if gpu is not None:
+                names["intel"] = graphics.clean_name(gpu.name)
+            if "mps" in devices and self._graphics:
+                names["mps"] = f"{self._graphics[0]['name']} graphics"
+        except Exception as exc:  # the interface has general names too
+            logger.warning("Could not get the names of the graphics: %s", exc)
+        return names
 
     # -- settings ---------------------------------------------------------------
 
@@ -444,9 +466,12 @@ class AppCore:
         duration = seconds("duration", 0.0)
         options["duration"] = duration if duration else None
 
-        device = str(raw.get("device") or "auto").lower()
+        # Without a choice for this job, the one in the settings counts.
+        device = str(raw.get("device") or self.settings.device).lower()
         if device != "auto" and self._devices is not None and device not in self._devices:
-            raise UserError("That processor option is not available on this computer.")
+            if raw.get("device"):
+                raise UserError("That processor option is not available on this computer.")
+            device = "auto"  # the settings can name a card that is gone
         options["device"] = device
         options["apple_gpu"] = bool(self.settings.whisper_apple_gpu)
         options["speaker_label"] = str(raw.get("speaker_label") or "Speaker").strip() or "Speaker"
@@ -480,7 +505,6 @@ class AppCore:
                     "diarization_model": options["diarization_model"]
                     or self.settings.diarization_model,
                     "language": options["language"] or "auto",
-                    "device": options["device"],
                     "speaker_label": options["speaker_label"],
                 }
             )

@@ -66,14 +66,14 @@ fi
 codesign --verify --deep --strict "${BUNDLE}"
 
 STAGE="$(mktemp -d)"
+trap 'rm -rf "${STAGE}"' EXIT
 cp -R "dist/${APP}.app" "${STAGE}/"
 ln -s /Applications "${STAGE}/Applications"
 rm -f "${DMG}"
-if diskutil image create from --help >/dev/null 2>&1; then
-    # Newer macOS versions: hdiutil's "create" is deprecated there.
+# macOS 15 has "image create from" but lacks the volume naming option.
+if diskutil image create from --help 2>&1 | grep -Fq -- '--volumeName'; then
     diskutil image create from --format UDZO --volumeName "${APP}" "${STAGE}" "${DMG}"
 else
     hdiutil create -volname "${APP}" -srcfolder "${STAGE}" -ov -format UDZO "${DMG}"
 fi
-rm -rf "${STAGE}"
 echo "Built ${DMG}"

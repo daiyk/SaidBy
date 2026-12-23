@@ -1,0 +1,216 @@
+# Every tag runs the tests. A v1.2.3 tag publishes both installers and their
+# update feeds together. Run workflow builds and signs them without publishing.
+# See packaging/README.md for SPARKLE_PRIVATE_KEY and HF_TOKEN.
+name: Release
+
+on:
+  push:
+    tags: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  queue: max
+
+env:
+  UV_LOCKED: "1"
+  PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --group dev
+      - run: uv run pytest -q
+
+  key:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      public_key: ${{ steps.key.outputs.public_key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Check the version and release notes
+        id: release
+        env:
+          HAS_HF_TOKEN: ${{ secrets.HF_TOKEN != '' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          [ "$HAS_HF_TOKEN" = true ] || { echo "::error::HF_TOKEN is missing."; exit 1; }
+          version="$(python3 packaging/release.py --version)"
+          tag="v$version"
+          if [ "$PUBLISH" = true ]; then tag="$GITHUB_REF_NAME"; fi
+          python3 packaging/release.py "$tag"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          newest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '.[].tagName' | sort -V | tail -1)"
+          if [ -n "$newest" ]; then
+            if [ "$PUBLISH" = true ] && [ "$(printf '%s\n' "$newest" "$tag" | sort -V | tail -1)" = "$newest" ]; then
+              echo "::error::$newest is already published. $tag would not be an update."
+              exit 1
+            fi
+            gh release download --pattern appcast.xml --dir "$RUNNER_TEMP/previous"
+          fi
+
+      - name: Derive the public key and verify the previous signed feed
+        id: key
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          : "${SPARKLE_PRIVATE_KEY:?SPARKLE_PRIVATE_KEY is missing}"
+          key="$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | xcrun swift packaging/sparkle_public_key.swift)"
+          if [ -f "$RUNNER_TEMP/previous/appcast.xml" ]; then
+            tools="$(./packaging/fetch_sparkle.sh)"
+            printf '%s\n' "$SPARKLE_PRIVATE_KEY" |
+              "$tools/bin/sign_update" --ed-key-file - --verify "$RUNNER_TEMP/previous/appcast.xml" ||
+              { echo "::error::The update key does not match the previous release."; exit 1; }
+          fi
+          echo "public_key=$key" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: key
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.key.outputs.version }}
+      SPARKLE_PUBLIC_KEY: ${{ needs.key.outputs.public_key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false
+      - name: Get the bundled speaker model
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: ./packaging/fetch_speaker_model.sh
+      - name: Build the disk image
+        env:
+          REQUIRE_SPEAKER_MODEL: "1"
+        run: |
+          : "${SPARKLE_PUBLIC_KEY:?Missing public update key}"
+          ./packaging/build_macos.sh
+      - name: Start the packaged app
+        run: uv run --no-sync python packaging/smoke_test.py "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: installer-macos
+          path: dist/SaidBy-${{ env.VERSION }}-macos-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  windows:
+    needs: key
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.key.outputs.version }}
+      SPARKLE_PUBLIC_KEY: ${{ needs.key.outputs.public_key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false
+      - name: Get the bundled speaker model
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: ./packaging/fetch_speaker_model.sh
+      - run: choco install innosetup --version=6.7.1 --no-progress -y
+      - name: Build the Windows installer
+        run: |
+          if (-not $env:SPARKLE_PUBLIC_KEY) { throw "Missing public update key" }
+          .\packaging\build_windows.ps1
+      - name: Start the packaged app
+        run: uv run --no-sync python packaging/smoke_test.py "$env:VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: installer-windows
+          path: dist/SaidBy-${{ env.VERSION }}-windows-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: [key, macos, windows]
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.key.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: dist
+      - name: Prepare the release notes
+        run: python3 packaging/release.py "v$VERSION" > "$RUNNER_TEMP/notes.md"
+      - name: Sign and check both updates
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ needs.key.outputs.public_key }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          # A re-run of this job may see a different secret than the key job did.
+          key="$(printf '%s\n' "$SPARKLE_PRIVATE_KEY" | xcrun swift packaging/sparkle_public_key.swift)"
+          [ "$key" = "$SPARKLE_PUBLIC_KEY" ] || { echo "::error::The signing key changed after the builds."; exit 1; }
+          ./packaging/sign_release.sh "dist/SaidBy-$VERSION-macos-arm64.dmg" \
+            "dist/SaidBy-$VERSION-windows-setup.exe" "$RUNNER_TEMP/notes.md" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" dist/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        if: env.PUBLISH != 'true'
+        with:
+          name: release
+          path: |
+            dist/release/*.dmg
+            dist/release/*.exe
+            dist/release/appcast.xml
+            dist/release/appcast-windows.xml
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+      # A failed upload leaves a draft that can be retried. Never change a live release.
+      - name: Publish both installers and feeds together
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"; then
+            [ "$draft" = true ] || { echo "::error::$tag is already published."; exit 1; }
+          else
+            gh release create "$tag" --verify-tag --draft --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$tag" --clobber dist/release/*.dmg dist/release/*.exe \
+            dist/release/appcast.xml dist/release/appcast-windows.xml
+          gh release edit "$tag" --draft=false --latest

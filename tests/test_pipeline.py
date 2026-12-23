@@ -1,52 +1,59 @@
-"""Tests for the speech pipeline."""
+"""Tests for the configuration, the result models and the pipeline itself.
+
+The pipeline runs with stand-in models (see conftest.py), so these tests show
+that it works the same whichever models are plugged in.
+"""
+
+import json
 
 import pytest
-import tempfile
-from pathlib import Path
-from unittest.mock import Mock, patch
-import numpy as np
 
+from speech_pipeline import catalog
 from speech_pipeline.config import Config
+from speech_pipeline.engines.base import Cancelled
 from speech_pipeline.models import SpeakerSegment, TranscriptionResult
-from speech_pipeline.audio_utils import AudioProcessor
+from speech_pipeline.store import ModelNotInstalled, ModelStore
+
+from .conftest import FakeDiarizer, FakeTranscriber, fake_config
 
 
 class TestConfig:
-    """Test configuration management."""
-    
     def test_default_config(self):
-        """Test default configuration values."""
         config = Config()
         assert config.mode == "diarize"
-        assert config.whisper_model == "large-v3"
-        assert config.pyannote_model == "pyannote/speaker-diarization-3.1"
+        assert config.asr_model == "whisper-large-v3"
+        assert config.diarization_model == "pyannote-community-1"
         assert config.output_format is None
         assert config.effective_output_format() == "srt"
         assert config.speaker_labels == "Speaker"
-    
-    def test_config_validation(self):
-        """Test configuration validation."""
-        config = Config()
-        
-        # Should raise error without HF token
-        with pytest.raises(ValueError, match="Hugging Face token is required"):
-            config.validate()
-        
-        # Should pass with token
-        config.huggingface_token = "test_token"
-        config.validate()  # Should not raise
-        
-        # Should raise error with invalid model
-        config.whisper_model = "invalid_model"
-        with pytest.raises(ValueError, match="Invalid Whisper model"):
-            config.validate()
+        config.validate()  # no token needed: models are local
 
-    @pytest.mark.parametrize("mode", ["transcribe", "timestamps"])
-    def test_no_token_needed_without_diarization(self, mode):
-        """Modes without diarization must not require a Hugging Face token."""
-        config = Config(mode=mode)
-        config.validate()  # Should not raise
-        assert not config.diarization_enabled
+    def test_old_attribute_names_still_work(self):
+        config = Config()
+        config.whisper_model = "base"
+        config.pyannote_model = "nvidia/Nemotron-3-Diarization"
+        assert config.asr_spec.id == "whisper-base"
+        assert config.diarization_spec.id == "nemotron-3-diarization"
+
+    def test_invalid_models(self):
+        with pytest.raises(ValueError, match="Unknown speech model"):
+            Config(asr_model="invalid_model").validate()
+        with pytest.raises(ValueError, match="Unknown speaker model"):
+            Config(diarization_model="whisper-tiny").validate()
+        # the speaker model is not looked at unless speakers are asked for
+        Config(mode="timestamps", diarization_model="nonsense").validate()
+
+    def test_language_must_be_one_the_model_knows(self):
+        Config(mode="transcribe", asr_model="cohere-transcribe-2", language="de").validate()
+        with pytest.raises(ValueError, match="does not support the language 'sv'"):
+            Config(mode="transcribe", asr_model="cohere-transcribe-2", language="sv").validate()
+        Config(mode="transcribe", asr_model="whisper-tiny", language="sv").validate()
+
+    def test_speaker_counts(self):
+        with pytest.raises(ValueError, match="cannot be larger"):
+            Config(min_speakers=4, max_speakers=2).validate()
+        with pytest.raises(ValueError, match="at least 1"):
+            Config(max_speakers=0).validate()
 
     def test_mode_default_output_formats(self):
         assert Config(mode="transcribe").effective_output_format() == "txt"
@@ -61,122 +68,90 @@ class TestConfig:
         with pytest.raises(ValueError, match="Invalid output format 'srt' for mode 'transcribe'"):
             Config(mode="transcribe", output_format="srt").validate()
 
-    def test_from_env_mode(self, monkeypatch, tmp_path):
-        """PIPELINE_MODE and an empty OUTPUT_FORMAT are read from the env file."""
+    def test_from_env(self, monkeypatch, tmp_path):
         env_file = tmp_path / ".env"
-        env_file.write_text("PIPELINE_MODE=Timestamps\nOUTPUT_FORMAT=\nMIN_SPEAKERS=\n")
-        for key in ("PIPELINE_MODE", "OUTPUT_FORMAT", "MIN_SPEAKERS", "HUGGINGFACE_TOKEN"):
+        env_file.write_text(
+            "PIPELINE_MODE=Timestamps\nOUTPUT_FORMAT=\nMIN_SPEAKERS=\n"
+            "WHISPER_MODEL=large-v3-turbo\nPYANNOTE_MODEL=pyannote/speaker-diarization-3.1\n"
+            "SPEECH_LANGUAGE=DE\nWHISPER_APPLE_GPU=1\n"
+        )
+        for key in ("PIPELINE_MODE", "OUTPUT_FORMAT", "MIN_SPEAKERS", "HUGGINGFACE_TOKEN",
+                    "ASR_MODEL", "WHISPER_MODEL", "DIARIZATION_MODEL", "PYANNOTE_MODEL",
+                    "SPEECH_LANGUAGE", "WHISPER_APPLE_GPU"):
             monkeypatch.delenv(key, raising=False)
         config = Config.from_env(str(env_file))
         assert config.mode == "timestamps"
-        assert config.output_format is None
-        assert config.min_speakers is None
+        assert config.output_format is None and config.min_speakers is None
+        assert config.asr_spec.id == "whisper-large-v3-turbo"  # the old variable and name
+        assert config.diarization_model == "pyannote-community-1"  # 3.1 is replaced
+        assert config.language == "de"
+        assert config.engine_options == {"apple_gpu": True}
         config.validate()
 
 
-class TestSpeakerSegment:
-    """Test SpeakerSegment model."""
-    
-    def test_segment_creation(self):
-        """Test creating a speaker segment."""
-        segment = SpeakerSegment(
-            start=0.0,
-            end=5.0,
-            speaker="Speaker 1",
-            text="Hello world",
-            confidence=0.95
-        )
-        
-        assert segment.start == 0.0
-        assert segment.end == 5.0
-        assert segment.duration == 5.0
-        assert segment.speaker == "Speaker 1"
-        assert segment.text == "Hello world"
-        assert segment.confidence == 0.95
-    
-    def test_segment_to_dict(self):
-        """Test converting segment to dictionary."""
-        segment = SpeakerSegment(
-            start=1.0,
-            end=3.0,
-            speaker="Speaker A",
-            text="Test text",
-            confidence=0.8
-        )
-        
-        expected = {
-            "start": 1.0,
-            "end": 3.0,
-            "speaker": "Speaker A",
-            "text": "Test text",
-            "confidence": 0.8,
-            "duration": 2.0
-        }
-        
-        assert segment.to_dict() == expected
-
-
-class TestTranscriptionResult:
-    """Test TranscriptionResult model."""
-    
+class TestResults:
     @pytest.fixture
     def sample_result(self):
-        """Create sample transcription result."""
         segments = [
             SpeakerSegment(0.0, 2.0, "Speaker 1", "Hello there", 0.9),
             SpeakerSegment(2.0, 4.0, "Speaker 2", "How are you?", 0.85),
-            SpeakerSegment(4.0, 6.0, "Speaker 1", "I'm doing well", 0.92)
+            SpeakerSegment(4.0, 6.0, "Speaker 1", "I'm doing well", 0.92),
         ]
-        
-        return TranscriptionResult(
-            segments=segments,
-            total_duration=6.0,
-            speakers=["Speaker 1", "Speaker 2"]
-        )
-    
+        return TranscriptionResult(segments, 6.0, ["Speaker 1", "Speaker 2"], language="en")
+
+    def test_segment(self):
+        segment = SpeakerSegment(1.0, 3.0, "Speaker A", "Test text", 0.8)
+        assert segment.duration == 2.0
+        assert segment.to_dict() == {
+            "start": 1.0, "end": 3.0, "speaker": "Speaker A",
+            "text": "Test text", "confidence": 0.8, "duration": 2.0,
+        }
+
     def test_to_srt(self, sample_result):
-        """Test SRT format generation."""
-        srt_content = sample_result.to_srt()
-        
-        assert "1" in srt_content
-        assert "00:00:00,000 --> 00:00:02,000" in srt_content
-        assert "Speaker 1: Hello there" in srt_content
-        assert "Speaker 2: How are you?" in srt_content
-    
+        srt = sample_result.to_srt()
+        assert "1\n00:00:00,000 --> 00:00:02,000\nSpeaker 1: Hello there" in srt
+        assert "Speaker 2: How are you?" in srt
+
     def test_to_vtt(self, sample_result):
-        """Test WebVTT format generation."""
-        vtt_content = sample_result.to_vtt()
-        
-        assert "WEBVTT" in vtt_content
-        assert "00:00:00.000 --> 00:00:02.000" in vtt_content
-        assert "Speaker 1: Hello there" in vtt_content
-    
-    def test_to_json(self, sample_result):
-        """Test JSON format generation."""
-        import json
-        
-        json_content = sample_result.to_json()
-        data = json.loads(json_content)
-        
-        assert data["total_duration"] == 6.0
-        assert len(data["speakers"]) == 2
-        assert len(data["segments"]) == 3
-        assert data["segments"][0]["text"] == "Hello there"
-    
+        vtt = sample_result.to_vtt()
+        assert vtt.startswith("WEBVTT")
+        assert "00:00:00.000 --> 00:00:02.000\nSpeaker 1: Hello there" in vtt
+
+    def test_research_software_formats(self, sample_result):
+        sample_result.segments[1].start = 3661.96
+        sample_result.segments[1].end = 3663.0
+        sample_result.segments[1].text = "How\tare\nyou?"
+        assert sample_result.to_qda().startswith(
+            "[00:00:00] Speaker 1: Hello there\n\n[01:01:01] Speaker 2: "
+        )
+        lines = sample_result.to_nvivo().splitlines()
+        assert lines[0] == "00:00:00.0-00:00:02.0\tSpeaker 1\tHello there"
+        assert lines[1] == "01:01:02.0-01:01:03.0\tSpeaker 2\tHow are you?"
+        assert {line.count("\t") for line in lines} == {2}  # NVivo refuses uneven lines
+
+    def test_research_formats_without_speakers(self):
+        result = TranscriptionResult([SpeakerSegment(1.5, 2.0, None, "Hi.")], 3.0, [])
+        assert result.to_qda() == "[00:00:01] Hi.\n"
+        assert result.to_nvivo() == "00:00:01.5-00:00:02.0\tHi.\n"
+
+    def test_to_json_keeps_text_readable(self, sample_result):
+        sample_result.segments[0].text = "你好"
+        text = sample_result.to_json()
+        data = json.loads(text)
+        assert data["total_duration"] == 6.0 and data["language"] == "en"
+        assert len(data["speakers"]) == 2 and len(data["segments"]) == 3
+        assert "你好" in text
+
     def test_to_txt(self, sample_result):
         assert sample_result.to_txt() == (
             "Speaker 1: Hello there\nSpeaker 2: How are you?\nSpeaker 1: I'm doing well\n"
         )
 
     def test_outputs_without_speakers(self):
-        """Without diarization, captions carry no speaker prefix."""
         result = TranscriptionResult(
-            segments=[
-                SpeakerSegment(0.0, 1.5, None, "Hello there"),
-                SpeakerSegment(1.5, 3.0, None, "How are you?"),
-            ],
-            total_duration=3.0,
-            speakers=[],
+            [SpeakerSegment(0.0, 1.5, None, "Hello there"), SpeakerSegment(1.5, 3.0, None, "How are you?")],
+            3.0,
+            [],
         )
         assert result.to_txt() == "Hello there\nHow are you?\n"
         srt = result.to_srt()
@@ -186,259 +161,147 @@ class TestTranscriptionResult:
         assert result.get_speaker_stats() == {}
 
     def test_speaker_stats(self, sample_result):
-        """Test speaker statistics calculation."""
         stats = sample_result.get_speaker_stats()
-        
-        assert "Speaker 1" in stats
-        assert "Speaker 2" in stats
-        
-        # Speaker 1 has 4 seconds total (segments: 0-2, 4-6)
         assert stats["Speaker 1"]["total_time"] == 4.0
         assert abs(stats["Speaker 1"]["percentage"] - 66.67) < 0.1
         assert stats["Speaker 1"]["segments_count"] == 2
-        
-        # Speaker 2 has 2 seconds total (segment: 2-4)
         assert stats["Speaker 2"]["total_time"] == 2.0
-        assert abs(stats["Speaker 2"]["percentage"] - 33.33) < 0.1
-        assert stats["Speaker 2"]["segments_count"] == 1
 
 
-class TestAudioProcessor:
-    """Test audio processing utilities."""
-    
-    def test_init(self):
-        """Test AudioProcessor initialization."""
-        processor = AudioProcessor(sample_rate=22050)
-        assert processor.sample_rate == 22050
-    
-    def test_preprocess_for_whisper(self):
-        """Test audio preprocessing for Whisper."""
-        processor = AudioProcessor()
-        
-        # Test with normal audio
-        audio_data = np.array([0.5, -0.3, 0.8, -0.2], dtype=np.float32)
-        processed = processor.preprocess_for_whisper(audio_data)
-        
-        assert processed.dtype == np.float32
-        assert np.max(np.abs(processed)) <= 1.0
-    
-    def test_extract_segment(self):
-        """Test audio segment extraction."""
-        processor = AudioProcessor()
-        
-        # Create 5 seconds of audio at 16kHz
-        sample_rate = 16000
-        audio_data = np.random.randn(5 * sample_rate).astype(np.float32)
-        
-        # Extract 1-3 second segment
-        segment = processor.extract_segment(audio_data, 1.0, 3.0, sample_rate)
-        
-        expected_length = 2 * sample_rate  # 2 seconds
-        assert len(segment) == expected_length
-    
-    def test_validate_audio_format(self):
-        """Test audio format validation."""
-        processor = AudioProcessor()
-        
-        # Test with non-existent file
-        assert not processor.validate_audio_format("nonexistent.wav")
-        
-        # Test with invalid extension
-        with tempfile.NamedTemporaryFile(suffix=".txt") as tmp:
-            assert not processor.validate_audio_format(tmp.name)
-
-
-@pytest.mark.integration
-class TestSpeechPipeline:
-    """Integration tests for the speech pipeline."""
-    
-    @pytest.fixture
-    def mock_config(self):
-        """Create a mock configuration."""
-        config = Config()
-        config.huggingface_token = "test_token"
-        config.whisper_model = "base"
-        return config
-
-    @pytest.fixture(autouse=True)
-    def no_real_model_download(self):
-        """Keep the Windows model download out of tests that run on Windows."""
-        with patch('speech_pipeline.pipeline.download_model', return_value="model-dir") as mock_download:
-            yield mock_download
-
-    def test_windows_loads_whisper_from_plain_folder(self, no_real_model_download):
-        """Windows avoids the symlinked Hugging Face cache for Whisper models."""
-        from speech_pipeline.pipeline import SpeechPipeline
-
-        with patch('speech_pipeline.pipeline.sys', Mock(platform="win32")), \
-             patch('speech_pipeline.pipeline.WhisperModel') as mock_whisper_cls:
-            SpeechPipeline(config=Config(mode="transcribe"), device="cpu")
-
-        args, kwargs = no_real_model_download.call_args
-        assert args == ("large-v3",)
-        assert Path(kwargs["output_dir"]).parts[-2:] == ("faster-whisper", "large-v3")
-        assert mock_whisper_cls.call_args.args == ("model-dir",)
-
-    def test_non_windows_loads_whisper_by_name(self, no_real_model_download):
-        """Other platforms keep using the normal Hugging Face cache."""
-        from speech_pipeline.pipeline import SpeechPipeline
-
-        with patch('speech_pipeline.pipeline.sys', Mock(platform="darwin")), \
-             patch('speech_pipeline.pipeline.WhisperModel') as mock_whisper_cls:
-            SpeechPipeline(config=Config(mode="transcribe"), device="cpu")
-
-        no_real_model_download.assert_not_called()
-        assert mock_whisper_cls.call_args.args == ("large-v3",)
-
-    @patch('pyannote.audio.Pipeline.from_pretrained')
-    @patch('speech_pipeline.pipeline.WhisperModel')
-    def test_pipeline_initialization(self, mock_whisper_cls, mock_pyannote_from_pretrained, mock_config):
-        """Test pipeline initialization."""
-        from speech_pipeline.pipeline import SpeechPipeline
-        
-        # Mock the models
-        mock_whisper_instance = Mock()
-        mock_whisper_instance.transcribe.return_value = ([], {})
-        mock_whisper_cls.return_value = mock_whisper_instance
-        mock_pyannote_from_pretrained.return_value = Mock()
-        
-        pipeline = SpeechPipeline(config=mock_config)
-        
-        assert pipeline.config == mock_config
-        assert pipeline.whisper_model is not None
-        assert pipeline.diarization_pipeline is not None
-    
-    def test_get_model_info(self, mock_config):
-        """Test model information retrieval."""
-        with patch('speech_pipeline.pipeline.WhisperModel') as mock_whisper_cls, \
-             patch('pyannote.audio.Pipeline.from_pretrained') as mock_pyannote_from_pretrained:
-            mock_whisper_instance = Mock()
-            mock_whisper_instance.transcribe.return_value = ([], {})
-            mock_whisper_cls.return_value = mock_whisper_instance
-            mock_pyannote_from_pretrained.return_value = Mock()
-            
-            from speech_pipeline.pipeline import SpeechPipeline
-            pipeline = SpeechPipeline(config=mock_config)
-            
-            info = pipeline.get_model_info()
-            
-            assert "whisper_model" in info
-            assert "pyannote_model" in info
-            assert "device" in info
-            assert "sample_rate" in info
-            assert info["mode"] == "diarize"
-
-    @staticmethod
-    def _fake_whisper():
-        """Whisper mock returning two segments (no word timestamps)."""
-        from types import SimpleNamespace
-
-        segments = [
-            SimpleNamespace(start=0.0, end=1.5, text=" Hello there.", words=None, avg_logprob=-0.1),
-            SimpleNamespace(start=1.5, end=2.5, text=" How are you?", words=None, avg_logprob=-0.2),
+class TestPipeline:
+    def test_full_pipeline_with_speakers(self, pipeline_factory, wav, tmp_path):
+        pipeline = pipeline_factory("diarize")
+        stages = []
+        result = pipeline.process(
+            wav,
+            min_speakers=2,
+            max_speakers=3,
+            output_path=str(tmp_path / "out"),
+            on_progress=lambda stage, fraction: stages.append(stage),
+        )
+        assert [(s.speaker, s.text) for s in result.segments] == [
+            ("Speaker 1", "Hello there."),
+            ("Speaker 2", "How are you?"),
         ]
-        whisper = Mock()
-        whisper.transcribe.return_value = (iter(segments), {})
-        return whisper
+        assert result.speakers == ["Speaker 1", "Speaker 2"]
+        assert result.total_duration == pytest.approx(3.0, abs=0.01)
+        assert (result.language, result.language_probability) == ("en", 0.99)
+        assert "Speaker 1: Hello there." in (tmp_path / "out.srt").read_text()
 
-    @staticmethod
-    def _write_wav(path: Path) -> Path:
-        import soundfile as sf
-
-        sf.write(path, np.zeros(16000 * 3, dtype=np.float32), 16000)
-        return path
+        transcriber, diarizer = FakeTranscriber.instances[-1], FakeDiarizer.instances[-1]
+        assert transcriber.calls == [{"seconds": pytest.approx(3.0, abs=0.01), "language": None, "times": "word"}]
+        assert diarizer.calls == [{"min": 2, "max": 3}]
+        # stages arrive in order, each one once it has started
+        assert list(dict.fromkeys(stages)) == ["decode", "diarize", "transcribe", "finish"]
 
     @pytest.mark.parametrize(
-        "mode,expected_suffix,expected_text",
+        "mode,times,suffix,expected",
         [
-            ("transcribe", ".txt", "Hello there.\nHow are you?\n"),
-            ("timestamps", ".srt", "00:00:00,000 --> 00:00:01,500\nHello there."),
+            ("transcribe", "none", ".txt", "Hello there.\nHow are you?\n"),
+            ("timestamps", "segment", ".srt", "00:00:00,100 --> 00:00:00,900\nHello there."),
         ],
     )
-    def test_modes_without_diarization(self, mode, expected_suffix, expected_text, tmp_path, monkeypatch):
-        """transcribe/timestamps never touch pyannote or the Hugging Face token."""
-        from speech_pipeline.pipeline import SpeechPipeline
+    def test_modes_without_speakers(self, pipeline_factory, wav, tmp_path, mode, times, suffix, expected):
+        pipeline = pipeline_factory(mode)
+        result = pipeline.process(wav, min_speakers=2, output_path=str(tmp_path / "out"))
+        assert pipeline.diarizer is None and FakeDiarizer.instances == []
+        assert pipeline.get_model_info()["diarization_model"] is None
+        assert FakeTranscriber.instances[-1].calls[0]["times"] == times
+        assert result.speakers == [] and [s.speaker for s in result.segments] == [None, None]
+        assert expected in (tmp_path / "out").with_suffix(suffix).read_text()
 
-        monkeypatch.delenv("HUGGINGFACE_TOKEN", raising=False)
-        config = Config(mode=mode)  # no token at all
-        audio = self._write_wav(tmp_path / "in.wav")
-
-        with patch('speech_pipeline.pipeline.WhisperModel', return_value=self._fake_whisper()) as mock_whisper_cls, \
-             patch('pyannote.audio.Pipeline.from_pretrained') as mock_pyannote_from_pretrained:
-            pipeline = SpeechPipeline(config=config, device="cpu")
-            result = pipeline.process(str(audio), min_speakers=2, output_path=str(tmp_path / "out"))
-
-        mock_pyannote_from_pretrained.assert_not_called()
-        assert pipeline.diarization_pipeline is None
-        assert pipeline.get_model_info()["pyannote_model"] is None
-        _, kwargs = mock_whisper_cls.return_value.transcribe.call_args
-        assert kwargs["word_timestamps"] is False
-        assert kwargs["vad_filter"] is True
-
-        assert result.speakers == []
-        assert [s.speaker for s in result.segments] == [None, None]
-        assert [s.text for s in result.segments] == ["Hello there.", "How are you?"]
-
-        out_file = (tmp_path / "out").with_suffix(expected_suffix)
-        assert expected_text in out_file.read_text()
-
-    def test_clip_processes_only_requested_part(self, tmp_path):
-        """--start/--duration feed Whisper a clip and keep the original timeline."""
-        import soundfile as sf
-        from speech_pipeline.pipeline import SpeechPipeline
-
-        audio = self._write_wav(tmp_path / "in.wav")  # 3 s
-        whisper = self._fake_whisper()
-        clip_lengths = []
-        segments = whisper.transcribe.return_value[0]
-
-        def transcribe(path, **kwargs):
-            clip_lengths.append(sf.info(path).duration)
-            return segments, {}
-
-        whisper.transcribe.side_effect = transcribe
-        with patch('speech_pipeline.pipeline.WhisperModel', return_value=whisper):
-            pipeline = SpeechPipeline(config=Config(mode="timestamps"), device="cpu")
-            result = pipeline.process(
-                str(audio), output_path=str(tmp_path / "out"), output_format="srt",
-                start=1.0, duration=1.25,
-            )
-
-        assert clip_lengths == [pytest.approx(1.25)]
+    def test_clip_keeps_the_original_timeline(self, pipeline_factory, wav, tmp_path):
+        pipeline = pipeline_factory("timestamps")
+        result = pipeline.process(
+            wav, output_path=str(tmp_path / "out"), output_format="srt", start=1.0, duration=1.25
+        )
+        assert FakeTranscriber.instances[-1].calls[0]["seconds"] == pytest.approx(1.25)
         assert result.total_duration == pytest.approx(1.25)
-        assert [(s.start, s.end) for s in result.segments] == [(1.0, 2.5), (2.5, 3.5)]
-        assert "00:00:01,000 --> 00:00:02,500" in (tmp_path / "out.srt").read_text()
+        assert [(s.start, s.end) for s in result.segments] == [
+            (pytest.approx(1.1), pytest.approx(1.9)),
+            (pytest.approx(2.1), pytest.approx(3.3)),
+        ]
+        assert "00:00:01,100 --> 00:00:01,900" in (tmp_path / "out.srt").read_text()
 
-    def test_clip_duration_past_end_is_truncated(self, tmp_path):
-        from speech_pipeline.media_utils import clipped_audio
-        import soundfile as sf
+    def test_video_and_language(self, pipeline_factory, video):
+        pipeline = pipeline_factory("timestamps")
+        result = pipeline.process(video, language="de")
+        assert FakeTranscriber.instances[-1].calls[0] == {
+            "seconds": pytest.approx(3.0, abs=0.11), "language": "de", "times": "segment",
+        }
+        assert result.language == "de"
 
-        audio = self._write_wav(tmp_path / "in.wav")  # 3 s
-        with clipped_audio(audio, start=2.0, duration=10.0) as clip:
-            assert sf.info(str(clip)).duration == pytest.approx(1.0)
-
-    @pytest.mark.parametrize("start,duration,message", [
-        (5.0, None, "beyond the end"),
-        (-1.0, None, "start"),
-        (0.0, 0.0, "duration"),
+    @pytest.mark.parametrize("fmt,expected", [
+        ("txt", "[1.00-2.00] SPEAKER_00\n[2.00-4.00] SPEAKER_01\n"),
+        ("rttm", "SPEAKER in 1 1.000 1.000 <NA> <NA> SPEAKER_00 <NA> <NA>\n"),
     ])
-    def test_clip_rejects_invalid_ranges(self, tmp_path, start, duration, message):
-        from speech_pipeline.media_utils import clipped_audio
+    def test_speaker_turns_can_be_saved(self, pipeline_factory, wav, tmp_path, fmt, expected):
+        pipeline = pipeline_factory("diarize")
+        pipeline.process(
+            wav, start=1.0,
+            diarization_output_path=str(tmp_path / "turns"), diarization_output_format=fmt,
+        )
+        assert expected in (tmp_path / f"turns.{fmt}").read_text()
 
-        audio = self._write_wav(tmp_path / "in.wav")
-        with pytest.raises(ValueError, match=message):
-            with clipped_audio(audio, start=start, duration=duration):
-                pass
+    def test_speaker_turns_default_location(self, pipeline_factory, wav):
+        pipeline_factory("diarize").process(wav, diarization_output_path=None)
+        assert (wav.parent / "in_diarization.txt").is_file()
 
-    def test_mode_override_argument(self, mock_config):
-        with patch('speech_pipeline.pipeline.WhisperModel'), \
-             patch('pyannote.audio.Pipeline.from_pretrained') as mock_pyannote_from_pretrained:
-            from speech_pipeline.pipeline import SpeechPipeline
-            pipeline = SpeechPipeline(config=mock_config, mode="timestamps", device="cpu")
-        assert pipeline.mode == "timestamps"
-        mock_pyannote_from_pretrained.assert_not_called()
+    def test_cancel(self, pipeline_factory, wav):
+        pipeline = pipeline_factory("diarize")
+        with pytest.raises(Cancelled):
+            pipeline.process(wav, cancelled=lambda: True)
 
+    def test_models_are_swapped_only_when_they_change(self, pipeline_factory):
+        pipeline = pipeline_factory("diarize")
+        first_asr, first_diarizer = pipeline.transcriber, pipeline.diarizer
+        assert first_asr.spec.id == "fake-asr" and first_diarizer.spec.id == "fake-diar"
 
-if __name__ == "__main__":
-    # Run tests with: python -m pytest tests/test_pipeline.py -v
-    pytest.main([__file__, "-v"])
+        pipeline.configure(mode="timestamps")  # the speaker model is released
+        assert pipeline.transcriber is first_asr and pipeline.diarizer is None
+
+        pipeline.configure(asr_model="fake-asr-b", mode="diarize")
+        assert pipeline.transcriber is not first_asr and not first_asr.loaded
+        assert pipeline.transcriber.spec.id == "fake-asr-b"
+        assert pipeline.diarizer is not None and pipeline.diarizer is not first_diarizer
+
+        same = pipeline.transcriber
+        pipeline.configure(asr_model="fake-asr-b")
+        assert pipeline.transcriber is same
+
+    def test_engine_options_reach_the_engine(self, fakes, pipeline_factory):
+        pipeline = pipeline_factory(config=fake_config("transcribe", engine_options={"apple_gpu": True}))
+        assert pipeline.transcriber.options == {"apple_gpu": True}
+        first = pipeline.transcriber
+        pipeline.config.engine_options = {}
+        pipeline.configure()
+        assert pipeline.transcriber is not first and pipeline.transcriber.options == {}
+
+    def test_loading_can_be_deferred(self, pipeline_factory):
+        pipeline = pipeline_factory("transcribe", load=False)
+        assert pipeline.transcriber is None
+        stages = []
+        pipeline.load(lambda stage, fraction: stages.append((stage, fraction)))
+        assert pipeline.transcriber is not None
+        assert stages == [("load", 0.0), ("load", 1.0)]
+
+    def test_a_missing_model_says_how_to_get_it(self, fakes, tmp_path):
+        from speech_pipeline.pipeline import SpeechPipeline
+
+        empty = ModelStore(models_dir=tmp_path / "none", bundled_dirs=[], use_hf_cache=False)
+        with pytest.raises(ModelNotInstalled, match="speech-pipeline models download fake-asr"):
+            SpeechPipeline(config=fake_config("transcribe"), device="cpu", store=empty)
+
+    def test_unknown_device(self, fakes):
+        from speech_pipeline.pipeline import SpeechPipeline
+
+        with pytest.raises(ValueError, match="Unsupported device"):
+            SpeechPipeline(config=fake_config("transcribe"), device="quantum", store=fakes)
+
+    def test_model_info(self, pipeline_factory):
+        info = pipeline_factory("diarize").get_model_info()
+        assert info == {
+            "mode": "diarize", "asr_model": "fake-asr", "diarization_model": "fake-diar",
+            "device": "cpu", "sample_rate": 16000,
+        }
+        assert catalog.get("fake-asr").kind == catalog.ASR

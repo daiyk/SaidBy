@@ -1,15 +1,22 @@
 """Configuration management for the speech pipeline."""
 
+from __future__ import annotations
+
+import logging
 import os
-from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional, Tuple
+
 from dotenv import load_dotenv
 
+from . import catalog
+
+logger = logging.getLogger(__name__)
 
 # Pipeline modes, from lightest to heaviest:
 #   transcribe - speech recognition only, plain-text transcript
 #   timestamps - speech recognition with segment timestamps (subtitles)
-#   diarize    - full pipeline: timestamps + speaker diarization (needs Hugging Face)
+#   diarize    - full pipeline: timestamps + speaker diarization
 MODE_TRANSCRIBE = "transcribe"
 MODE_TIMESTAMPS = "timestamps"
 MODE_DIARIZE = "diarize"
@@ -19,11 +26,23 @@ DEFAULT_MODE = MODE_DIARIZE
 # Output formats each mode can produce; the first entry is the mode's default.
 MODE_OUTPUT_FORMATS: Dict[str, Tuple[str, ...]] = {
     MODE_TRANSCRIBE: ("txt",),
-    MODE_TIMESTAMPS: ("srt", "vtt", "json", "txt"),
-    MODE_DIARIZE: ("srt", "vtt", "json", "txt"),
+    MODE_TIMESTAMPS: ("srt", "vtt", "json", "txt", "maxqda", "nvivo"),
+    MODE_DIARIZE: ("srt", "vtt", "json", "txt", "maxqda", "nvivo"),
 }
 
-VALID_WHISPER_MODELS = ("tiny", "base", "small", "medium", "large", "large-v2", "large-v3")
+# Models that earlier versions accepted and that are gone, with their successor.
+_REPLACED_MODELS = {
+    "pyannote/speaker-diarization-3.1": catalog.DEFAULT_DIARIZATION,
+    "pyannote/speaker-diarization-3.0": catalog.DEFAULT_DIARIZATION,
+}
+
+
+def _replaced(name: str) -> str:
+    successor = _REPLACED_MODELS.get(name.strip().lower())
+    if successor is None:
+        return name
+    logger.warning("The model '%s' is no longer offered; using '%s'.", name, successor)
+    return successor
 
 
 @dataclass
@@ -33,13 +52,12 @@ class Config:
     # Which stages to run (see PIPELINE_MODES)
     mode: str = DEFAULT_MODE
 
-    # API Keys and tokens
-    huggingface_token: Optional[str] = None  # only needed in diarize mode
-    openai_api_key: Optional[str] = None
+    # Models, by catalogue id (see speech_pipeline.catalog)
+    asr_model: str = catalog.DEFAULT_ASR
+    diarization_model: str = catalog.DEFAULT_DIARIZATION
 
-    # Model configurations
-    whisper_model: str = "large-v3"
-    pyannote_model: str = "pyannote/speaker-diarization-3.1"
+    # Spoken language as a code such as "en"; None detects it
+    language: Optional[str] = None
 
     # Processing settings
     min_speakers: Optional[int] = None
@@ -48,10 +66,38 @@ class Config:
     # Output settings (None = the mode's default format)
     output_format: Optional[str] = None
     speaker_labels: str = "Speaker"
+    # End a speaker's segment at the next sentence end once it is this long
+    # (None = only when the speaker changes or pauses)
+    max_segment_seconds: Optional[float] = None
 
-    # Audio processing settings
+    # Only used to download models whose terms must be accepted on Hugging Face
+    huggingface_token: Optional[str] = None
+
     sample_rate: int = 16000
-    chunk_length: float = 30.0  # seconds
+
+    # Passed to the engines, which pick out what they understand. For example
+    # {"apple_gpu": True} lets Whisper use the Apple GPU (experimental).
+    engine_options: Dict[str, Any] = field(default_factory=dict)
+
+    # -- names used before models became pluggable ----------------------------
+
+    @property
+    def whisper_model(self) -> str:
+        return self.asr_model
+
+    @whisper_model.setter
+    def whisper_model(self, value: str) -> None:
+        self.asr_model = value
+
+    @property
+    def pyannote_model(self) -> str:
+        return self.diarization_model
+
+    @pyannote_model.setter
+    def pyannote_model(self, value: str) -> None:
+        self.diarization_model = value
+
+    # -------------------------------------------------------------------------
 
     @classmethod
     def from_env(cls, env_file: Optional[str] = None) -> "Config":
@@ -60,26 +106,44 @@ class Config:
             load_dotenv(env_file)
         else:
             load_dotenv()
-        min_speakers_str = os.getenv("MIN_SPEAKERS")
-        min_speakers = int(min_speakers_str) if min_speakers_str else None
-        max_speakers_str = os.getenv("MAX_SPEAKERS")
-        max_speakers = int(max_speakers_str) if max_speakers_str else None
+
+        def number(name: str) -> Optional[int]:
+            value = os.getenv(name)
+            return int(value) if value else None
+
         return cls(
             mode=(os.getenv("PIPELINE_MODE") or DEFAULT_MODE).strip().lower(),
+            asr_model=os.getenv("ASR_MODEL") or os.getenv("WHISPER_MODEL") or catalog.DEFAULT_ASR,
+            diarization_model=_replaced(
+                os.getenv("DIARIZATION_MODEL")
+                or os.getenv("PYANNOTE_MODEL")
+                or catalog.DEFAULT_DIARIZATION
+            ),
+            language=(os.getenv("SPEECH_LANGUAGE") or "").strip().lower() or None,
             huggingface_token=os.getenv("HUGGINGFACE_TOKEN") or None,
-            openai_api_key=os.getenv("OPENAI_API_KEY") or None,
-            whisper_model=os.getenv("WHISPER_MODEL") or "large-v3",
-            pyannote_model=os.getenv("PYANNOTE_MODEL") or "pyannote/speaker-diarization-3.1",
             output_format=(os.getenv("OUTPUT_FORMAT") or "").strip().lower() or None,
             speaker_labels=os.getenv("SPEAKER_LABELS") or "Speaker",
-            min_speakers=min_speakers,
-            max_speakers=max_speakers,
+            min_speakers=number("MIN_SPEAKERS"),
+            max_speakers=number("MAX_SPEAKERS"),
+            engine_options=(
+                {"apple_gpu": True}
+                if (os.getenv("WHISPER_APPLE_GPU") or "").strip().lower() in ("1", "true", "yes")
+                else {}
+            ),
         )
 
     @property
     def diarization_enabled(self) -> bool:
         """True when the pipeline should run speaker diarization."""
         return self.mode == MODE_DIARIZE
+
+    @property
+    def asr_spec(self) -> catalog.ModelSpec:
+        return catalog.get(self.asr_model, catalog.ASR)
+
+    @property
+    def diarization_spec(self) -> catalog.ModelSpec:
+        return catalog.get(self.diarization_model, catalog.DIARIZATION)
 
     def effective_output_format(self) -> str:
         """Output format to use: the configured one, or the mode's default."""
@@ -90,27 +154,34 @@ class Config:
     def validate(self) -> None:
         """Validate configuration settings.
 
-        Only settings needed by the selected mode are checked: the Hugging Face
-        token and pyannote settings are ignored unless mode is 'diarize'.
+        Only settings needed by the selected mode are checked: the speaker
+        model is ignored unless mode is 'diarize'.
         """
         if self.mode not in PIPELINE_MODES:
             raise ValueError(
-                f"Invalid pipeline mode: {self.mode}. "
-                f"Valid modes: {', '.join(PIPELINE_MODES)}"
+                f"Invalid pipeline mode: {self.mode}. " f"Valid modes: {', '.join(PIPELINE_MODES)}"
             )
 
-        if self.diarization_enabled and not self.huggingface_token:
+        asr = self.asr_spec  # raises ValueError for an unknown model
+        if self.diarization_enabled:
+            self.diarization_spec
+
+        if self.language and asr.languages and self.language not in asr.languages:
             raise ValueError(
-                "Hugging Face token is required for speaker diarization. Please set "
-                "HUGGINGFACE_TOKEN in your .env file or environment variables, or use "
-                f"mode '{MODE_TRANSCRIBE}' or '{MODE_TIMESTAMPS}' to skip diarization."
+                f"{asr.name} does not support the language '{self.language}'. "
+                f"Supported: {', '.join(asr.languages)}."
             )
 
-        if self.whisper_model not in VALID_WHISPER_MODELS:
-            raise ValueError(
-                f"Invalid Whisper model: {self.whisper_model}. "
-                f"Valid models: {', '.join(VALID_WHISPER_MODELS)}"
-            )
+        for name in ("min_speakers", "max_speakers"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if (
+            self.min_speakers is not None
+            and self.max_speakers is not None
+            and self.min_speakers > self.max_speakers
+        ):
+            raise ValueError("min_speakers cannot be larger than max_speakers")
 
         valid_formats = MODE_OUTPUT_FORMATS[self.mode]
         output_format = self.effective_output_format()

@@ -1,8 +1,14 @@
-"""Speech recognition and speaker diarization pipeline."""
+"""Offline speech recognition and speaker diarization."""
 
-from .pipeline import SpeechPipeline
-from .models import TranscriptionResult, SpeakerSegment
-from .config import Config
+# Must stay the first statement: it switches off usage tracking and network
+# access before any library that reads those switches is imported.
+from . import privacy as _privacy
 
-__version__ = "0.1.0"
+_privacy.apply()
+
+from .config import Config  # noqa: E402
+from .models import SpeakerSegment, TranscriptionResult  # noqa: E402
+from .pipeline import SpeechPipeline  # noqa: E402
+
+__version__ = "0.3.0"
 __all__ = ["SpeechPipeline", "TranscriptionResult", "SpeakerSegment", "Config"]

@@ -12,7 +12,9 @@ import re
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import (
+    collect_all, collect_submodules, copy_metadata, get_package_paths,
+)
 
 ROOT = Path(SPECPATH).parent
 APP_NAME = "Speech Speaker Recognition"
@@ -67,6 +69,15 @@ hiddenimports += [
     "speech_pipeline.download",
 ]
 
+# OpenVINO finds its libraries in its own folder. The app only uses the part for Intel
+# graphics; the parts for other hardware and other file formats are 190 MB more.
+if sys.platform != "darwin":
+    for file in (Path(get_package_paths("openvino")[1]) / "libs").iterdir():
+        if re.match(r"(lib)?(openvino|openvino_intel_gpu_plugin|tbb\w*)\.(dll|so)", file.name):
+            binaries.append((str(file), "openvino/libs"))
+        elif file.name == "cache.json":  # the fastest settings for each kind of graphics
+            datas.append((str(file), "openvino/libs"))
+
 # Libraries that check each other's versions through their metadata.
 for distribution in ("torch", "torchaudio", "transformers", "tokenizers", "huggingface-hub",
                      "pyannote.audio", "lightning", "pytorch-lightning", "numpy", "tqdm",
@@ -115,6 +126,8 @@ analysis = Analysis(
         "tkinter", "matplotlib", "IPython", "notebook", "jupyter", "pytest",
         "tensorboard", "tensorflow", "jax", "flax", "torchvision", "datasets",
         "mypy",
+        # Reports usage. OpenVINO works without it (speech_pipeline/privacy.py).
+        "openvino_telemetry",
     ],
     noarchive=False,
 )

@@ -173,6 +173,7 @@ class TestPrivacy:
     SWITCHES = {
         "PYANNOTE_METRICS_ENABLED": "false",
         "ORT_DISABLE_TELEMETRY": "1",
+        "OPENVINO_TELEMETRY_OPTOUT": "1",
         "HF_HUB_DISABLE_TELEMETRY": "1",
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",

@@ -50,6 +50,8 @@ Libraries
   subject to the GNU General Public License. This app uses FFmpeg only to
   read audio and video. Source code: https://github.com/PyAV-Org/pyav-ffmpeg
 * ONNX Runtime (MIT License)
+* OpenVINO (Apache License 2.0), https://github.com/openvinotoolkit/openvino, in the
+  Windows and Linux apps only. Its package includes oneDNN and oneTBB (Apache License 2.0).
 * Sparkle (MIT License), https://sparkle-project.org, in the macOS app only. Its
   licence is in the app as Sparkle-LICENSE.txt.
 * Silero VAD v6.2 (MIT License), https://github.com/snakers4/silero-vad,

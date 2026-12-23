@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from speech_pipeline import catalog, engines
+from speech_pipeline.devices import available_devices
 from speech_pipeline.engines.base import (
     Diarization,
     Diarizer,
@@ -25,6 +26,16 @@ from speech_pipeline.engines.base import (
     Word,
 )
 from speech_pipeline.store import MARKER, ModelStore
+
+
+@pytest.fixture(autouse=True)
+def no_intel_graphics(request, monkeypatch):
+    """The graphics of this computer must not change the tests, nor slow them down."""
+    if request.module.__name__.rpartition(".")[2] != "test_intel":
+        monkeypatch.setattr("speech_pipeline.intel.find", lambda: None)
+    available_devices.cache_clear()
+    yield
+    available_devices.cache_clear()
 
 
 def write_media(

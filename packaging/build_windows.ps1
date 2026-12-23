@@ -12,6 +12,7 @@ Set-Location (Join-Path $PSScriptRoot "..")
 # reporting usage or going online from the build machine.
 $env:PYANNOTE_METRICS_ENABLED = "false"
 $env:ORT_DISABLE_TELEMETRY = "1"
+$env:OPENVINO_TELEMETRY_OPTOUT = "1"
 $env:HF_HUB_OFFLINE = "1"
 $env:HF_HUB_DISABLE_TELEMETRY = "1"
 

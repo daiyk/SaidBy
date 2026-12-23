@@ -1,8 +1,9 @@
 """Keep everything on this machine: no usage tracking, no network by default.
 
-Two libraries report usage unless told otherwise: pyannote.audio 4 (to
-otel.pyannote.ai) and onnxruntime 1.31+ (to Microsoft). Both read their switch
-when they are imported, as does huggingface_hub for its offline mode, so
+Three libraries report usage unless told otherwise: pyannote.audio 4 (to
+otel.pyannote.ai), onnxruntime 1.31+ (to Microsoft) and OpenVINO (to Google
+Analytics, from the moment it is imported). They read their switch when they are
+imported, as does huggingface_hub for its offline mode, so
 :func:`apply` has to run before any of them is imported. ``speech_pipeline``
 calls it as the first statement of its ``__init__``.
 
@@ -14,12 +15,14 @@ desktop app adds two more, also on request: ``speech_app.updates`` and
 """
 
 import os
+import sys
 
 ONLINE_FLAG = "SPEECH_PIPELINE_ONLINE"
 
 _NO_TRACKING = {
     "PYANNOTE_METRICS_ENABLED": "false",
     "ORT_DISABLE_TELEMETRY": "1",
+    "OPENVINO_TELEMETRY_OPTOUT": "1",
     "HF_HUB_DISABLE_TELEMETRY": "1",
     "DO_NOT_TRACK": "1",
     # Never attach a Hugging Face token found on the machine to a request;
@@ -41,6 +44,9 @@ def is_online_process() -> bool:
 def apply() -> None:
     """Switch off tracking, and the network unless this is the download worker."""
     os.environ.update(_NO_TRACKING)
+    # Only recent versions of OpenVINO's reporting package read that switch.
+    # Without the package, which this line hides, OpenVINO reports nothing.
+    sys.modules["openvino_telemetry"] = None  # type: ignore[assignment]
     if is_online_process():
         for name in _OFFLINE:
             os.environ.pop(name, None)

@@ -4,9 +4,9 @@
     speech-app --browser       the same interface in the default web browser
     speech-app --server        server only (development)
 
-The packaged app also runs its helper processes (model downloads and the NVIDIA
-add-on) through this entry point, because inside the package there is no
-separate Python to launch.
+The packaged app also runs its helper processes (model downloads, the NVIDIA
+add-on and the work on Intel graphics) through this entry point, because inside
+the package there is no separate Python to launch.
 """
 
 from __future__ import annotations
@@ -140,6 +140,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .nvidia import check_main
 
         return check_main(args[1:])
+    if args[:1] == ["--intel-helper"]:
+        from speech_pipeline.intel_helper import main as intel_main
+
+        return intel_main()
 
     parser = argparse.ArgumentParser(prog="speech-app", description=APP_NAME)
     parser.add_argument("--browser", action="store_true", help="use the web browser, not a window")

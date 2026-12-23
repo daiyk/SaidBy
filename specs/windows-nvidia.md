@@ -27,7 +27,7 @@ Still open:
 ## Decisions
 
 - One Windows installer for everyone, with processor-only PyTorch. The separate `-Cuda` installer goes away once the add-on works.
-- NVIDIA support is an optional add-on that the app offers and downloads itself. Intel and AMD graphics are out of scope for now.
+- NVIDIA support is an optional add-on that the app offers and downloads itself. Intel and AMD graphics are out of scope for now. (Intel graphics came later: see `intel-gpu.md`.)
 - The speaker model is always inside the installer. Users never download it by hand.
 - The app goes online only when the user asks for it.
 - In-app updates on Windows come later, through WinSparkle, with the same feed format and key as macOS. Until then the About page links to the releases.

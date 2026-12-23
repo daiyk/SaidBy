@@ -258,7 +258,9 @@ function renderOptions(state) {
     ...sorted.map((code) => ({ value: code, label: languageName(code) })),
   ], options.language);
 
-  const labels = { cpu: 'Processor (CPU)', cuda: 'NVIDIA graphics card', mps: 'Apple graphics (GPU)' };
+  const labels = {
+    cpu: 'Processor (CPU)', cuda: 'NVIDIA graphics card', mps: 'Apple graphics (GPU)', intel: 'Intel graphics (GPU)',
+  };
   const devices = state.devices || [];
   if (options.device !== 'auto' && state.devices && !devices.includes(options.device)) options.device = 'auto';
   fillSelect($('#device'), [
@@ -337,6 +339,7 @@ function finishedRow(job) {
     ? `<span class="chip good">${icon('check', 'small')}Done</span>`
     : job.status === 'error' ? '<span class="chip bad">Failed</span>' : '<span class="chip">Stopped</span>';
   const error = job.error ? `<div class="row-meta"><span class="bad">${esc(job.error)}</span></div>` : '';
+  const note = done && job.summary.note ? `<div class="row-meta">${esc(job.summary.note)}</div>` : '';
   const actions = done
     ? `<button class="btn small" data-open="${esc(job.id)}">Open</button>`
     : `<button class="btn small" data-retry="${esc(job.id)}">${icon('retry', 'small')}Try again</button>`;
@@ -345,7 +348,7 @@ function finishedRow(job) {
     <div>
       <div class="row-head"><div class="row-title">${esc(job.name)}</div>${chip}</div>
       <div class="row-meta">${metaHTML(jobMeta(job))}</div>
-      ${error}
+      ${error}${note}
     </div>
     <div class="row-actions">${actions}<button class="btn quiet icon-only" data-remove="${esc(job.id)}" title="Remove from the list" aria-label="Remove ${esc(job.name)}">${icon('x')}</button></div>
   </div>`;
@@ -415,7 +418,7 @@ function renderNvidiaOffer(state) {
   } else if (n && n.state === 'ready') {
     body = `<div class="setting"><div class="grow"><strong>The NVIDIA add-on is installed</strong><small>${state.app.can_restart ? 'It is used after a restart.' : 'Close the app and open it again to use it.'}</small></div>${restartButton(state)}</div>`;
   } else if (n && n.state === 'failed') {
-    body = `<div class="setting"><div class="grow"><strong>Your NVIDIA card is not used</strong><small>${esc(n.problem)} The app runs on the processor instead.</small></div><button class="btn small" data-nav="settings">Settings</button></div>`;
+    body = `<div class="setting"><div class="grow"><strong>Your NVIDIA card is not used</strong><small>${esc(n.problem)} The app works without it.</small></div><button class="btn small" data-nav="settings">Settings</button></div>`;
   } else if (n && n.error) {
     body = `<div class="setting"><div class="grow"><strong>The NVIDIA add-on was not installed</strong><small class="bad">${esc(n.error)}</small></div>
       <button class="btn quiet small" data-nvidia="cancel">Close</button><button class="btn small" data-nvidia="install">Try again</button></div>`;
@@ -440,7 +443,7 @@ function nvidiaPanel(state) {
   if (n.state === 'installing') body = `<div class="setting">${nvidiaProgress(n)}</div>`;
   else if (n.state === 'active') body = row('The add-on is in use', `${n.card} · ${size}`, remove);
   else if (n.state === 'ready') body = row('The add-on is installed', `Restart the app to use it · ${size}`, remove + restartButton(state));
-  else if (n.state === 'failed') body = row('The add-on is not used', `${n.problem} The app runs on the processor instead.`, remove);
+  else if (n.state === 'failed') body = row('The add-on is not used', `${n.problem} The app works without it.`, remove);
   else if (n.state === 'removing') body = row('The add-on is removed', 'Its files are deleted when the app is opened the next time.', restartButton(state));
   else if (n.can_install) {
     body = row('Use your NVIDIA card', `${n.card} · ${fmtBytes(n.download_bytes)} download, ${size}`,
@@ -461,7 +464,7 @@ function nvidiaAction(action) {
   if (action === 'restart') attempt(api('POST', '/api/restart'));
   else if (action === 'remove') {
     const n = ui.server.nvidia;
-    confirmDialog('Remove the NVIDIA add-on?', 'The app then uses the processor. You can download the add-on again in the settings.', 'Remove',
+    confirmDialog('Remove the NVIDIA add-on?', 'The app then works without the card. You can download the add-on again in the settings.', 'Remove',
       () => attempt(api('DELETE', '/api/nvidia')).then((done) => {
         if (done && n.state !== 'active') toast('The add-on was removed.');
       }));

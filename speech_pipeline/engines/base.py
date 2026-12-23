@@ -117,8 +117,15 @@ class Engine(ABC):
         """Release the model's memory."""
 
     @property
+    def torch_device(self) -> str:
+        """Where PyTorch runs. Only OpenVINO can use Intel graphics."""
+        return "cpu" if self.device == "intel" else self.device
+
+    @property
     def device_note(self) -> Optional[str]:
         """Set when the model cannot use the requested device."""
+        if self.device == "intel":
+            return f"{self.spec.name} runs on the processor: it does not use Intel graphics."
         return None
 
 

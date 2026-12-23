@@ -604,8 +604,15 @@ class AppCore:
         return report
 
     def _pipeline_for(self, options: Dict[str, Any]) -> Any:
+        from speech_pipeline.devices import resolve_device
         from speech_pipeline.pipeline import SpeechPipeline
 
+        device = options["device"]
+        try:
+            resolve_device(device)
+        except ValueError as exc:  # chosen when the computer still had it
+            logger.warning("%s Using the best device instead.", exc)
+            device = "auto"
         models = {
             "asr_model": options["asr_model"],
             "diarization_model": options["diarization_model"],
@@ -621,11 +628,11 @@ class AppCore:
             if options["diarization_model"]:
                 config.diarization_model = options["diarization_model"]
             self._pipeline = SpeechPipeline(
-                config=config, device=options["device"], store=self.store, load=False
+                config=config, device=device, store=self.store, load=False
             )
         else:
             self._pipeline.config.engine_options = engine_options
-            self._pipeline.configure(device=options["device"], load=False, **models)
+            self._pipeline.configure(device=device, load=False, **models)
         config = self._pipeline.config
         config.speaker_labels = options["speaker_label"]
         config.max_segment_seconds = PARAGRAPH_SECONDS
@@ -684,6 +691,9 @@ class AppCore:
             except OSError as exc:
                 logger.warning("Auto-save failed: %s", exc)
 
+        # Says which models did not use the Intel graphics.
+        engines = (pipeline.transcriber, pipeline.diarizer)
+        notes = [e.device_note for e in engines if e is not None and e.device == "intel"]
         with self._lock:
             job.has_audio = has_audio
             job.duration = job.duration or audio.duration
@@ -692,6 +702,7 @@ class AppCore:
                 "speakers": len(result.speakers),
                 "language": result.language,
                 "saved_to": saved_to,
+                "note": " ".join(note for note in notes if note),
                 "seconds": round(time.time() - (job.started or time.time()), 1),
             }
             self._write_history(job, data)

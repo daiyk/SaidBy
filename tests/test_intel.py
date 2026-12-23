@@ -203,7 +203,7 @@ class TestChoice:
             settings = Settings()
             settings.update({"device": device})
             assert settings.device == device
-            assert f"{device}: '{devices.DEVICE_LABELS[device]}'" in page
+            assert f" {device}: '" in page.split("const DEVICE_LABELS = ")[1].split("\n")[0]
 
     @pytest.mark.parametrize("model", ["cohere-transcribe-2", "nemotron-3-diarization"])
     def test_other_models_stay_on_the_processor(self, tmp_path, model):

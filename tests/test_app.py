@@ -99,6 +99,28 @@ class TestJobs:
         job = run_one(core, wav, device="intel")
         assert job["status"] == "done" and FakeTranscriber.instances[-1].device != "intel"
 
+    def test_the_settings_say_what_jobs_run_on(self, core, wav):
+        core.update_settings({"device": "cpu"})
+        core._devices = ["mps", "cpu"]
+        assert run_one(core, wav)["options"]["device"] == "cpu"
+        # a choice for one job does not change the settings
+        core.stage_files([str(wav)])
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(core, "_run", lambda job: core._finish(job, "done"))
+            core.start({**OPTIONS, "device": "mps"})
+            assert wait_for(core)["options"]["device"] == "mps"
+        assert core.settings.device == "cpu"
+
+    def test_a_card_in_the_settings_that_is_gone_is_ignored(self, core, wav):
+        from speech_app.core import UserError
+
+        core.update_settings({"device": "cuda"})
+        core._devices = ["cpu"]
+        assert run_one(core, wav)["options"]["device"] == "auto"
+        core.stage_files([str(wav)])
+        with pytest.raises(UserError, match="not available"):
+            core.start({**OPTIONS, "device": "cuda"})
+
     def test_a_finished_job_says_what_stayed_on_the_processor(self, core, wav, monkeypatch):
         from speech_pipeline.intel import IntelGpu
 
@@ -291,6 +313,29 @@ class TestSettingsAndModels:
         assert public["mode"] == "diarize"  # invalid values fall back
         assert paths.settings_file().stat().st_mode & 0o077 == 0 or sys.platform == "win32"
         assert AppCore().settings.huggingface_token == "hf_secret"
+
+    def test_the_graphics_have_names(self, core, monkeypatch):
+        from speech_pipeline.intel import IntelGpu
+
+        gpu = IntelGpu("GPU.0", "Intel(R) Iris(R) Xe Graphics (iGPU)", 4608.0)
+        monkeypatch.setattr("speech_pipeline.intel.find", lambda: gpu)
+        assert core._names_of(["intel", "cpu"]) == {"intel": "Intel Iris Xe Graphics"}
+        assert core._names_of(["cpu"]) == {}
+        assert set(core.snapshot()["graphics"]) == {"hardware", "names"}
+
+    def test_the_graphics_hardware_is_listed(self, monkeypatch):
+        from speech_app import graphics
+
+        for card in graphics.detect():  # whatever this computer has
+            assert card["name"] and card["memory"] >= 0
+            assert card["maker"] in ("", "nvidia", "intel", "amd", "apple")
+
+        def broken():
+            raise OSError("no answer")
+
+        monkeypatch.setattr(graphics, "_windows", broken)
+        monkeypatch.setattr(graphics, "_mac", broken)
+        assert graphics.detect() == []
 
     def test_the_best_installed_model_is_preselected(self, core):
         selection = core.snapshot()["selection"]

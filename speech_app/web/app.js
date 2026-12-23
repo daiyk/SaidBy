@@ -198,6 +198,16 @@ function renderNav(state) {
 // Transcribe page
 // ---------------------------------------------------------------------------
 
+// What a job can run on: a device is 'cuda', 'intel', 'mps' or 'cpu'.
+const DEVICE_LABELS = { cpu: 'Processor', cuda: 'NVIDIA graphics card', mps: 'Apple graphics', intel: 'Intel graphics' };
+const deviceName = (state, device, other = '') => state.graphics.names[device] || other || DEVICE_LABELS[device] || device;
+
+// The choice in the settings; automatic when it names something that is gone.
+function defaultDevice(state) {
+  const device = state.settings.device;
+  return state.devices && !state.devices.includes(device) ? 'auto' : device;
+}
+
 function initOptions(state) {
   // Without a speaker model, start on a choice that works right away.
   const canTellSpeakers = modelsOf('diarization', true).length > 0;
@@ -206,7 +216,7 @@ function initOptions(state) {
     asr: state.selection.asr_model,
     diar: state.selection.diarization_model,
     language: state.settings.language || 'auto',
-    device: state.settings.device || 'auto',
+    device: '',  // as in the settings
   };
   $('#speaker-label').value = state.settings.speaker_label || 'Speaker';
 }
@@ -258,18 +268,18 @@ function renderOptions(state) {
     ...sorted.map((code) => ({ value: code, label: languageName(code) })),
   ], options.language);
 
-  const labels = {
-    cpu: 'Processor (CPU)', cuda: 'NVIDIA graphics card', mps: 'Apple graphics (GPU)', intel: 'Intel graphics (GPU)',
-  };
   const devices = state.devices || [];
-  if (options.device !== 'auto' && state.devices && !devices.includes(options.device)) options.device = 'auto';
+  if (options.device && state.devices && !devices.includes(options.device)) options.device = '';
+  const usual = defaultDevice(state) === 'auto' ? devices[0] : defaultDevice(state);
   fillSelect($('#device'), [
-    { value: 'auto', label: devices.length ? `Automatic (${labels[devices[0]]})` : 'Automatic' },
-    ...devices.map((d) => ({ value: d, label: labels[d] || d })),
+    { value: '', label: usual ? `As in the settings (${deviceName(state, usual)})` : 'As in the settings' },
+    ...devices.map((d) => ({ value: d, label: deviceName(state, d) })),
   ], options.device);
   $('#device-hint').textContent = state.devices
-    ? 'Automatic picks the fastest option this computer has.'
+    ? 'A choice here counts for the next job only.'
     : 'Checking what this computer has…';
+  const used = options.device || usual;
+  setHTML($('#runs-on'), used ? `${used === 'cpu' ? 'Runs on the processor' : `Uses ${esc(deviceName(state, used))}`} · <button class="link" type="button" data-nav="settings" data-part="graphics">Change</button>` : '');
 
   const ready = state.staged.filter((item) => !item.error).length;
   let reason = '';
@@ -418,45 +428,103 @@ function renderNvidiaOffer(state) {
   } else if (n && n.state === 'ready') {
     body = `<div class="setting"><div class="grow"><strong>The NVIDIA add-on is installed</strong><small>${state.app.can_restart ? 'It is used after a restart.' : 'Close the app and open it again to use it.'}</small></div>${restartButton(state)}</div>`;
   } else if (n && n.state === 'failed') {
-    body = `<div class="setting"><div class="grow"><strong>Your NVIDIA card is not used</strong><small>${esc(n.problem)} The app works without it.</small></div><button class="btn small" data-nav="settings">Settings</button></div>`;
+    body = `<div class="setting"><div class="grow"><strong>Your NVIDIA card is not used</strong><small>${esc(n.problem)} The app works without it.</small></div><button class="btn small" data-nav="settings" data-part="graphics">Settings</button></div>`;
   } else if (n && n.error) {
     body = `<div class="setting"><div class="grow"><strong>The NVIDIA add-on was not installed</strong><small class="bad">${esc(n.error)}</small></div>
       <button class="btn quiet small" data-nvidia="cancel">Close</button><button class="btn small" data-nvidia="install">Try again</button></div>`;
   } else if (n && n.offer) {
     body = `<div class="setting"><div class="grow"><strong>Transcribe faster with your ${esc(n.card)}</strong>
-      <small>A free add-on lets the app use the card. It is a ${fmtBytes(n.download_bytes)} download from PyTorch and takes ${fmtBytes(n.disk_bytes)} of disk space. You can also add it later in the settings.</small></div>
+      <small>A free add-on lets the app use the card. It is a ${fmtBytes(n.download_bytes)} download from PyTorch and takes ${fmtBytes(n.disk_bytes)} of disk space. ${(state.devices || [])[0] === 'intel' ? `Without it, the app uses your ${esc(deviceName(state, 'intel'))}, which is slower.` : 'You can also add it later in the settings.'}</small></div>
       <button class="btn quiet small" data-nvidia="dismiss">No, thanks</button><button class="btn primary small" data-nvidia="install">${icon('download', 'small')}Get the add-on</button></div>`;
   }
   element.hidden = !body;
   setHTML(element, body ? `<div class="card panel offer">${body}</div>` : '');
 }
 
-function nvidiaPanel(state) {
+// One row of the settings; with a choice in front when `device` is given.
+function graphicsRow(state, { device = '', title, text, buttons = '' }) {
+  const words = `<span class="grow"><strong>${esc(title)}</strong><small>${esc(text)}</small></span>`;
+  if (!device) return `<div class="setting">${words}${buttons}</div>`;
+  const usable = device === 'auto' || (state.devices || []).includes(device);
+  const chosen = device === defaultDevice(state);
+  return `<div class="setting"><label class="choice grow${usable ? '' : ' off'}">
+    <input type="radio" name="device-setting" value="${device}" data-setting="device"${chosen ? ' checked' : ''}${usable ? '' : ' disabled'}>${words}</label>${buttons}</div>`;
+}
+
+function hardwareText(state) {
+  const found = state.graphics.hardware;
+  if (!found.length) {  // on Linux, only what the models can use is known
+    return Object.values(state.graphics.names).join('\n')
+      || (state.devices ? 'No graphics hardware was found.' : 'Looking…');
+  }
+  return found.map((g) => {
+    const notes = [];
+    if (g.maker !== 'apple') notes.push(g.memory >= 2 ** 30 ? `${Math.round(g.memory / 2 ** 30)} GB of memory` : "shares the computer's memory");
+    if (!['nvidia', 'intel', 'apple'].includes(g.maker)) notes.push('not supported by this app');
+    return [g.name, ...notes].join(' · ');
+  }).join('\n');
+}
+
+function nvidiaRow(state, card) {
   const n = state.nvidia;
-  if (!n) return '';
+  const row = (text, buttons = '') => graphicsRow(state, { device: 'cuda', title: (n && n.card) || card || deviceName(state, 'cuda'), text, buttons });
+  if (!n) {
+    if ((state.devices || []).includes('cuda')) return row('Ready to use.');
+    return card && state.devices ? row('Cannot be used: this version of the app or the driver of the card does not support it.') : '';
+  }
   const remove = '<button class="btn quiet small danger" data-nvidia="remove">Remove</button>';
-  const row = (title, text, buttons = '') => (
-    `<div class="setting"><div class="grow"><strong>${esc(title)}</strong><small>${esc(text)}</small></div>${buttons}</div>`
-  );
   const size = `${fmtBytes(n.disk_bytes)} on disk`;
-  let body;
-  if (n.state === 'installing') body = `<div class="setting">${nvidiaProgress(n)}</div>`;
-  else if (n.state === 'active') body = row('The add-on is in use', `${n.card} · ${size}`, remove);
-  else if (n.state === 'ready') body = row('The add-on is installed', `Restart the app to use it · ${size}`, remove + restartButton(state));
-  else if (n.state === 'failed') body = row('The add-on is not used', `${n.problem} The app works without it.`, remove);
-  else if (n.state === 'removing') body = row('The add-on is removed', 'Its files are deleted when the app is opened the next time.', restartButton(state));
-  else if (n.can_install) {
-    body = row('Use your NVIDIA card', `${n.card} · ${fmtBytes(n.download_bytes)} download, ${size}`,
+  if (n.state === 'installing') return `${row('The add-on is being installed.')}<div class="setting">${nvidiaProgress(n)}</div>`;
+  if (n.state === 'active') return row(`Ready to use with the add-on · ${size}`, remove);
+  if (n.state === 'ready') return row(`The add-on is installed. Restart the app to use it · ${size}`, remove + restartButton(state));
+  if (n.state === 'failed') return row(`${n.problem} The app works without it.`, remove);
+  if (n.state === 'removing') return row('The add-on is removed. Its files are deleted when the app is opened the next time.', restartButton(state));
+  if (n.can_install) {
+    return row(`The fastest choice. Needs an add-on from PyTorch: ${fmtBytes(n.download_bytes)} download, ${size}.`,
       `<button class="btn primary small" data-nvidia="install">${icon('download', 'small')}Get the add-on</button>`);
-  } else body = row('The add-on is not available', n.problem || 'No NVIDIA graphics card was found.');
-  const error = n.error ? `<p class="bad">${esc(n.error)}</p>` : '';
-  const leftover = n.leftover_bytes && !['installing', 'removing'].includes(n.state)
-    ? row('Unfinished or older files', `${fmtBytes(n.leftover_bytes)} on disk. An unfinished download continues where it stopped.`,
-      n.state === 'none' ? '<button class="btn quiet small danger" data-nvidia="remove">Delete</button>' : '') : '';
-  return `<div class="card panel">
-    <h2>NVIDIA graphics card</h2>
-    <p>An optional add-on makes transcripts several times faster. It is PyTorch's version for NVIDIA cards, downloaded from its makers.</p>
-    ${error}${body}${leftover}
+  }
+  return n.card || card ? row(n.problem || 'Cannot be used.') : '';
+}
+
+function intelRow(state, name) {
+  const devices = state.devices || [];
+  const row = (text) => graphicsRow(state, { device: 'intel', title: deviceName(state, 'intel', name), text });
+  if (!devices.includes('intel')) {
+    return name && state.devices ? row('Cannot be used by this app. A newer graphics driver from Intel may help.') : '';
+  }
+  return row(devices.indexOf('intel') < devices.indexOf('cpu')
+    ? 'Ready to use, nothing to install. Small models and some others stay on the processor.'
+    : 'Ready to use, but the processor of this computer is probably faster.');
+}
+
+function graphicsPanel(state) {
+  const n = state.nvidia;
+  const devices = state.devices || [];
+  const named = (maker) => (state.graphics.hardware.find((g) => g.maker === maker) || {}).name || '';
+  const leftover = n && n.leftover_bytes && !['installing', 'removing'].includes(n.state)
+    ? graphicsRow(state, {
+      title: 'Unfinished or older files of the NVIDIA add-on',
+      text: `${fmtBytes(n.leftover_bytes)} on disk. An unfinished download continues where it stopped.`,
+      buttons: n.state === 'none' ? '<button class="btn quiet small danger" data-nvidia="remove">Delete</button>' : '',
+    }) : '';
+  const whisper = state.settings.whisper_apple_gpu;
+  return `<div class="card panel" id="graphics">
+    <h2>Graphics acceleration</h2>
+    <p>Graphics hardware can make transcripts several times faster. Your choice counts for every job, unless you pick something else for one under “More options”.</p>
+    <div class="setting"><div class="grow"><strong>Found in this computer</strong><small class="lines">${esc(hardwareText(state))}</small></div></div>
+    ${n && n.error ? `<p class="bad">${esc(n.error)}</p>` : ''}
+    <div role="radiogroup" aria-label="Graphics acceleration">
+    ${graphicsRow(state, {
+    device: 'auto', title: 'Automatic (recommended)',
+    text: devices.length ? `Picks the fastest. Now: ${deviceName(state, devices[0])}` : 'Checking what this computer has…',
+  })}
+    ${nvidiaRow(state, named('nvidia'))}
+    ${intelRow(state, named('intel'))}
+    ${devices.includes('mps') ? graphicsRow(state, { device: 'mps', title: deviceName(state, 'mps'), text: 'Ready to use.' }) : ''}
+    ${graphicsRow(state, { device: 'cpu', title: 'Processor only', text: 'Works on every computer. Graphics hardware is not used.' })}
+    </div>
+    ${leftover}
+    ${devices.includes('mps') ? `<div class="setting"><div class="grow"><strong>Run Whisper models on the Apple GPU</strong><small>Several times faster on Apple Silicon Macs. The technology behind it is still marked experimental: switch it off if a transcript looks wrong.</small></div><label class="switch"><input type="checkbox" data-setting="whisper_apple_gpu"${whisper ? ' checked' : ''}><span></span></label></div>` : ''}
   </div>`;
 }
 
@@ -504,7 +572,7 @@ async function startJobs() {
   const options = ui.options;
   const button = $('#start');
   button.disabled = true;
-  await attempt(api('POST', '/api/start', {
+  const answer = await attempt(api('POST', '/api/start', {
     mode: options.mode,
     asr_model: options.asr,
     diarization_model: options.diar,
@@ -516,6 +584,10 @@ async function startJobs() {
     duration: length,
     speaker_label: $('#speaker-label').value,
   }));
+  if (answer) {
+    options.device = '';
+    render();
+  }
 }
 
 async function uploadFiles(files) {
@@ -902,6 +974,7 @@ function renderModels(state) {
 // ---------------------------------------------------------------------------
 
 function renderSettings(state) {
+  const chosen = document.activeElement && document.activeElement.name === 'device-setting';
   const s = state.settings;
   const toggle = (name, on) => `<label class="switch"><input type="checkbox" data-setting="${name}"${on ? ' checked' : ''}><span></span></label>`;
   const folder = s.auto_save_folder
@@ -920,11 +993,7 @@ function renderSettings(state) {
       ${native() ? '' : `<div class="setting"><div class="grow"><strong>Folder</strong><small>Leave empty to save next to the original file.</small></div><input type="text" data-setting="auto_save_folder" value="${esc(s.auto_save_folder)}" placeholder="Full path of a folder"></div>`}
       <div class="setting"><div class="grow"><strong>Keep audio for playback</strong><small>Stores a small copy of the sound with each transcript, so you can click a line and listen.</small></div>${toggle('keep_preview_audio', s.keep_preview_audio)}</div>
     </div>
-    ${state.app.platform === 'darwin' && (state.devices || []).includes('mps') ? `<div class="card panel">
-      <h2>Speed</h2>
-      <div class="setting"><div class="grow"><strong>Run Whisper models on the Apple GPU</strong><small>Several times faster on Apple Silicon Macs. The technology behind it is still marked experimental: switch it off if a transcript looks wrong.</small></div>${toggle('whisper_apple_gpu', s.whisper_apple_gpu)}</div>
-    </div>` : ''}
-    ${nvidiaPanel(state)}
+    ${graphicsPanel(state)}
     <div class="card panel">
       <h2>Hugging Face token</h2>
       <p>Only needed to download models that ask you to accept their terms. It is stored on this computer and sent nowhere except Hugging Face, during such a download.</p>
@@ -938,6 +1007,8 @@ function renderSettings(state) {
       <div class="setting"><div class="grow"><strong>Models</strong><small>${esc(state.app.models_dir)}</small></div><button class="btn small" data-reveal="${esc(state.app.models_dir)}">Show</button></div>
       <div class="setting"><div class="grow"><strong>Transcripts and settings</strong><small>${esc(state.app.data_dir)}</small></div><button class="btn small" data-reveal="${esc(state.app.data_dir)}">Show</button></div>
     </div>`);
+  // Arrow keys move through the choices, so the new page must keep the focus there.
+  if (chosen) $('input[name="device-setting"]:checked')?.focus();
   const tokenInput = $('#token-input');
   if (tokenInput && tokenInput.value !== ui.tokenDraft) tokenInput.value = ui.tokenDraft;
 }
@@ -998,6 +1069,7 @@ document.addEventListener('click', (event) => {
     attempt(api('POST', '/api/open-link', { url: target.dataset.link }));
   } else if ((target = on('[data-nav]'))) {
     show(target.dataset.nav);
+    if (target.dataset.part) $(`#${target.dataset.part}`).scrollIntoView();
   } else if ((target = on('#mode button'))) {
     ui.options.mode = target.dataset.mode;
     render();
@@ -1092,6 +1164,7 @@ document.addEventListener('change', (event) => {
     ui.options.language = target.value;
   } else if (target.id === 'device') {
     ui.options.device = target.value;
+    render();
   } else if (target.id === 'file-input') {
     uploadFiles(Array.from(target.files));
     target.value = '';

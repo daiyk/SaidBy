@@ -35,7 +35,7 @@ If no native window can be opened (some Linux desktops), the same interface open
 
 ### NVIDIA cards on Windows
 
-The installer contains everything for running on the processor. If the PC has a suitable NVIDIA card, the app offers an add-on that makes transcripts many times faster: one click, a 2.6 GB download from PyTorch, and a restart. It takes 4.1 GB on disk, survives updates of the app, and can be added or removed at any time under *Settings > NVIDIA graphics card*. If it ever fails to load, the app works without it and says why.
+The installer contains everything for running on the processor. If the PC has a suitable NVIDIA card, the app offers an add-on that makes transcripts many times faster: one click, a 2.6 GB download from PyTorch, and a restart. It takes 4.1 GB on disk, survives updates of the app, and can be added or removed at any time under *Settings > Graphics acceleration*. If it ever fails to load, the app works without it and says why.
 
 - **Works with** cards from the GTX 900 series to the RTX 40 series that have at least 6 GB of memory, with driver 528.33 or newer.
 - **Does not work with** the RTX 50 series yet: the CUDA 12.6 build of PyTorch does not support it, and Whisper's engine cannot use the newer builds.
@@ -43,7 +43,7 @@ The installer contains everything for running on the processor. If the PC has a 
 
 ### Intel graphics
 
-On Windows PCs with Intel graphics, such as those built into most Intel processors, the app can run a large part of Whisper and most of pyannote there. Nothing has to be installed or downloaded for it. It is chosen automatically when the graphics look faster than the processor and the NVIDIA add-on is not in use; *Transcribe > More options > Run on* changes that.
+On Windows PCs with Intel graphics, such as those built into most Intel processors, the app can run a large part of Whisper and most of pyannote there. Nothing has to be installed or downloaded for it. It is chosen automatically when the graphics look faster than the processor and the NVIDIA add-on is not in use; *Settings > Graphics acceleration* changes that, and also lists the graphics hardware the app found. For a single job, use *Transcribe > More options > Run on*.
 
 Measured on a laptop with an i9-13900H and its built-in Iris Xe graphics, against the same laptop's processor:
 
@@ -168,6 +168,7 @@ speech_app/               the desktop app
   core.py                 file queue, jobs, results, model downloads, settings
   server.py               local server behind the window
   updates.py              in-app updates of the macOS app (Sparkle)
+  graphics.py             lists the graphics hardware for the settings
   nvidia.py               finds an NVIDIA card and loads the add-on on Windows
   nvidia_install.py       downloads, checks and unpacks the add-on, in its own process
   keep_awake.py           no sleep and no macOS App Nap while a job runs

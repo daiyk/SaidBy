@@ -96,7 +96,7 @@ and what it gains, is in [specs/intel-gpu.md](../specs/intel-gpu.md).
 
 `openvino_telemetry`, which OpenVINO's package brings along and which reports usage to
 Google, is left out on purpose. After an update of OpenVINO, try a built app on a
-PC with Intel graphics: *Run on* must offer them, and a short transcript with speakers
+PC with Intel graphics: *Settings > Graphics acceleration* must offer them, and a short transcript with speakers
 (Whisper small or larger, and pyannote) must finish there without a note that a model
 runs on the processor.
 

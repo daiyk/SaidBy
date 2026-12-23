@@ -45,6 +45,13 @@ def run_one(core, path, **options):
     return wait_for(core)
 
 
+def set_devices(core, devices):
+    # Let the startup scan finish so it cannot overwrite the test's device list.
+    with core._changed:
+        assert core._changed.wait_for(lambda: core._devices is not None, timeout=20)
+        core._devices = devices
+
+
 class TestStaging:
     def test_files_are_checked_when_added(self, core, wav, video, tmp_path):
         notes = tmp_path / "notes.txt"
@@ -95,13 +102,14 @@ class TestJobs:
         assert FakeTranscriber.instances[-1].calls[-1]["seconds"] == pytest.approx(1.5)
 
     def test_a_device_that_is_gone_does_not_stop_a_job(self, core, wav):
-        core._devices = None  # the app is still looking
+        set_devices(core, None)  # simulate a choice made before detection finishes
         job = run_one(core, wav, device="intel")
+        assert job["options"]["device"] == "intel"
         assert job["status"] == "done" and FakeTranscriber.instances[-1].device != "intel"
 
     def test_the_settings_say_what_jobs_run_on(self, core, wav):
         core.update_settings({"device": "cpu"})
-        core._devices = ["mps", "cpu"]
+        set_devices(core, ["mps", "cpu"])
         assert run_one(core, wav)["options"]["device"] == "cpu"
         # a choice for one job does not change the settings
         core.stage_files([str(wav)])
@@ -115,7 +123,7 @@ class TestJobs:
         from speech_app.core import UserError
 
         core.update_settings({"device": "cuda"})
-        core._devices = ["cpu"]
+        set_devices(core, ["cpu"])
         assert run_one(core, wav)["options"]["device"] == "auto"
         core.stage_files([str(wav)])
         with pytest.raises(UserError, match="not available"):
@@ -126,7 +134,7 @@ class TestJobs:
 
         assert run_one(core, wav)["summary"]["note"] == ""
         monkeypatch.setattr("speech_pipeline.intel.find", lambda: IntelGpu("GPU.0", "Iris Xe", 4608.0))
-        core._devices = ["intel", "cpu"]
+        set_devices(core, ["intel", "cpu"])
         note = run_one(core, wav, device="intel")["summary"]["note"]
         assert note == (
             "Fake Asr runs on the processor: it does not use Intel graphics. "

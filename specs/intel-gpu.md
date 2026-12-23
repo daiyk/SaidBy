@@ -6,7 +6,7 @@ Written on 2026-12-23. The aim was to use the graphics built into Intel processo
 
 - A complete transcript with speakers (Whisper large-v3-turbo and pyannote) of a three-minute conversation took **154 s before and takes 42 s now**.
 - The graphics account for a factor of 2.3 of that. The rest comes from a change to pyannote that helps on every device (see "Once per stretch").
-- Taken alone, the graphics find the speakers 3.9 times as fast as the processor, and run large-v3-turbo 2 times, large-v3 about 1.4 times (without repeated decoding) and small 1.3 times as fast.
+- Taken alone, the graphics find the speakers 3.9 times as fast as the processor, and run large-v3-turbo 2.4 times, large-v3 1.5 times and small 1.3 times as fast.
 - The price is 5 to 11 seconds more for loading and more memory.
 
 Everything here was measured on that one computer. Other Intel graphics have not been tried.
@@ -110,14 +110,19 @@ A whole recording, an 8.6-minute reading from LibriSpeech, as the app does it fo
 |---|---|---|---|---|
 | base (graphics forced; the app leaves it on the processor) | 34.8 s | 30.5 s | 1.1x | 7.7% and 8.9% |
 | small | 89.0 s | 69.9 s | 1.3x | 5.8% and 5.7% |
-| large-v3-turbo | 205.6 s | 105.8 s | 1.9x | see below |
+| large-v3-turbo | 205.6 s | 105.8 s | 1.9x | 4 to 7%, see below |
 | large-v3-turbo, without the last window | 171.1 s | 83.8 s | 2.0x | |
 
 Each is the average of 2 runs, which were at most 4% apart.
 
-**Whole recordings with large-v3 cannot be compared by their total time.** Its decoder gets caught in repetitions ("I don't know I don't know ..."), on the processor and on the graphics alike, and faster-whisper then decodes the same window up to five more times with random choices. One run took 702 s on the processor and 1,103 s with the graphics, another (the first 5 minutes) 554 s and 370 s, and more than half of the second pair was such retries. The table of windows above has no retries and is the fair comparison. Of its 105 pairs of windows, one would have been retried with the graphics and none on the processor.
+**Repetitions and invented endings.** These numbers are from before Whisper was kept from repeating itself. On both devices large-v3 got caught in repetitions ("I don't know I don't know ..."), and both models invented words in the nearly silent window at the very end. faster-whisper then decodes the same window up to five more times with random choices, so the times and errors differed from run to run: large-v3 took 702 s on the processor and 1,103 s with the graphics. The app now shows Whisper less of its own text and stops at the last word (`faster_whisper_asr.py`). The same reading since then, one run each:
 
-The same happens to large-v3-turbo at the very end of this recording: Whisper gets a window with almost no sound and invents a few words. They differ from run to run, on both devices, and so does the word error rate (4 to 7%). This was so before the graphics were used. It can cost more than the graphics save: a one-minute clip that stops in the middle of a sentence took 16 s in one run and 40 to 44 s in four others, with the encoder needing the same 1.9 s for each window.
+| Model | Processor | Intel graphics | Gain | Word error rate |
+|---|---|---|---|---|
+| large-v3-turbo | 152.8 s | 64.4 s | 2.4x | 3.7% and 3.8% |
+| large-v3 | 250.5 s | 165.4 s | 1.5x | 3.7% and 3.6% |
+
+A one-minute clip that stops in the middle of a sentence takes large-v3-turbo 10.9 s with the graphics in each of three runs, where it took 16 to 44 s before. The transcripts with speakers above and the model small were not measured again.
 
 ### The price
 

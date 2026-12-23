@@ -67,6 +67,56 @@ def cpu_threads() -> int:
     return max(min(4, cores), round(cores * 2 / 3))
 
 
+# How much of its own text (tokens) Whisper sees before each window; its default is 223.
+_OWN_TEXT = 64
+_PUNCTUATION = frozenset(".,?!;:…。，、？！；：।؟،")
+
+
+def _shorten_own_text(model: Any) -> None:
+    """Show Whisper only the last words it wrote, so that it does not repeat itself.
+
+    With its whole default share of earlier text, large-v3 copies phrases from it
+    over and over. It also gets stuck in text without any punctuation, where the
+    same happens, so such text is not shown at all. Never showing any
+    (``condition_on_previous_text=False``) is worse: the style then changes
+    between windows, up to captions in capitals that skip speech, and the small
+    models make more mistakes.
+    """
+    build = model.get_prompt
+
+    def get_prompt(tokenizer: Any, previous_tokens: List[int], *args: Any, **kwargs: Any) -> Any:
+        shown = previous_tokens[-_OWN_TEXT:]
+        if _PUNCTUATION.isdisjoint(tokenizer.decode(shown)):
+            shown = []
+        return build(tokenizer, shown, *args, **kwargs)
+
+    model.get_prompt = get_prompt
+
+
+# What is left at the end holds no word when it is this short (seconds): it is the
+# 0.4 s that the voice filter keeps after speech, and rounding.
+_NO_WORD = 0.45
+# With less sound than _LITTLE_SOUND in the last window, text that claims to end
+# more than _LATE_END after it is invented (seconds). Seen: up to 9 s for real
+# words, 13 to 30 s for invented ones, which had at most 1.6 s of sound.
+_LITTLE_SOUND = 3.0
+_LATE_END = 10.0
+
+
+def _is_invented(raw: Any, start: float, end: float, sound: float) -> bool:
+    """Whether Whisper made this segment up in a last window with hardly any sound.
+
+    Whisper always sees 30 seconds. When it stops just before the end, the rest
+    becomes a window of its own that is nearly all padding, and it fills that
+    with a "Thank you." or a sentence it read before. ``start``, ``end`` and
+    ``sound``, the length, count the audio that Whisper got, without the silence.
+    """
+    left = sound - raw.seek / 100
+    if raw.seek > 0 and left < _NO_WORD:
+        return True
+    return start >= sound or (left < _LITTLE_SOUND and end > sound + _LATE_END)
+
+
 class WhisperTranscriber(Transcriber):
     """Options: ``apple_gpu`` (bool) runs on Apple's GPU when the device is
     ``mps``. CTranslate2 still calls that backend experimental, so it is off
@@ -103,13 +153,15 @@ class WhisperTranscriber(Transcriber):
         use_fixed_voice_detector()
 
         def open_model(device: str, compute_type: str) -> Any:
-            return WhisperModel(
+            model = WhisperModel(
                 str(self.model_dir),
                 device=device,
                 compute_type=compute_type,
                 cpu_threads=cpu_threads(),
                 local_files_only=True,
             )
+            _shorten_own_text(model)
+            return model
 
         self._on_cpu_instead = False
         if self.device == "cuda":
@@ -193,6 +245,8 @@ class WhisperTranscriber(Transcriber):
             vad_filter=True,
         )
 
+        first_time = self._model.hf_tokenizer.token_to_id("<|notimestamps|>") + 1
+        sound = info.duration_after_vad
         total = max(audio.duration, 1e-6)
         segments: List[Segment] = []
         # The generator decodes as it is read, so this loop is where time goes.
@@ -202,10 +256,16 @@ class WhisperTranscriber(Transcriber):
             text = (raw.text or "").strip()
             if not text:
                 continue
+            # The times Whisper wrote; those of ``raw`` have the silence put back.
+            spoken = [
+                raw.seek / 100 + (t - first_time) * 0.02 for t in raw.tokens if t >= first_time
+            ]
+            if spoken and _is_invented(raw, spoken[0], spoken[-1], sound):
+                break
             words = [
                 Word(
-                    start=float(w.start),
-                    end=float(w.end),
+                    start=min(float(w.start), audio.duration),
+                    end=min(float(w.end), audio.duration),
                     text=w.word or "",
                     probability=getattr(w, "probability", None),
                 )
@@ -216,7 +276,11 @@ class WhisperTranscriber(Transcriber):
             avg_logprob = getattr(raw, "avg_logprob", None)
             if avg_logprob is not None:
                 confidence = math.exp(float(avg_logprob))
-            segments.append(Segment(float(raw.start), float(raw.end), text, words, confidence))
+            # Whisper's times can run past the end of the recording.
+            start, end = (min(float(t), audio.duration) for t in (raw.start, raw.end))
+            segments.append(Segment(start, end, text, words, confidence))
+            if spoken and spoken[-1] > sound - _NO_WORD:
+                break  # before Whisper spends time on what is left, with up to five retries
         ctx.report(1.0)
         return Transcript(
             segments,

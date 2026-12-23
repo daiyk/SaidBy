@@ -209,19 +209,43 @@ class TestWhisperAdapter:
     def _engine(self, tmp_path, device="cpu", options=None):
         return engines.create(catalog.get("whisper-tiny"), tmp_path, device, options)
 
-    def _fake_model(self):
+    FIRST_TIME = 50364  # the token of 0.00 seconds
+
+    def _raw(self, start, end, text, window=0.0, **fields):
+        """A segment as faster-whisper returns it: ``window`` is where its 30 seconds start."""
+        tokens = [self.FIRST_TIME + round((t - window) / 0.02) for t in (start, end)]
+        fields = {"words": None, "avg_logprob": -0.1, **fields}
+        return SimpleNamespace(
+            start=start, end=end, text=text, seek=round(window * 100),
+            tokens=[tokens[0], 1000, tokens[1]], **fields,
+        )
+
+    def _fake_model(self, segments=None, sound=3.0):
         words = [SimpleNamespace(start=0.0, end=0.5, word=" Hello", probability=0.9)]
-        segments = [
-            SimpleNamespace(start=0.0, end=1.5, text=" Hello there.", words=words, avg_logprob=-0.1),
-            SimpleNamespace(start=1.5, end=1.6, text="  ", words=None, avg_logprob=-0.1),
-            SimpleNamespace(start=1.6, end=2.5, text=" How are you?", words=None, avg_logprob=-0.2),
+        segments = segments or [
+            self._raw(0.0, 1.5, " Hello there.", words=words),
+            self._raw(1.5, 1.6, "  "),
+            self._raw(1.6, 2.5, " How are you?", avg_logprob=-0.2),
         ]
         model = Mock()
+        model.hf_tokenizer.token_to_id.side_effect = {"<|notimestamps|>": self.FIRST_TIME - 1}.get
         model.transcribe.return_value = (
             iter(segments),
-            SimpleNamespace(language="en", language_probability=0.97),
+            SimpleNamespace(language="en", language_probability=0.97, duration_after_vad=sound),
         )
         return model
+
+    def _texts(self, tmp_path, segments, seconds, sound=None, times="segment"):
+        audio = Audio(np.zeros(int(16000 * seconds), dtype=np.float32))
+        model = self._fake_model(segments, sound or seconds)
+        with patch("faster_whisper.WhisperModel", return_value=model):
+            engine = self._engine(tmp_path)
+            engine.load()
+        result = engine.transcribe(audio, times=times).segments
+        for segment in result:
+            assert segment.start <= segment.end <= audio.duration
+            assert all(w.start <= w.end <= audio.duration for w in segment.words)
+        return [s.text for s in result]
 
     @pytest.mark.parametrize(
         "device,options,expected",
@@ -308,6 +332,76 @@ class TestWhisperAdapter:
         assert transcript.segments[0].confidence == pytest.approx(np.exp(-0.1))
         assert (transcript.language, transcript.language_probability) == ("en", 0.97)
         assert progress[-1] == 1.0 and progress == sorted(progress)
+
+    def test_whisper_sees_only_the_last_words_it_wrote(self, tmp_path):
+        import inspect
+
+        from faster_whisper import WhisperModel
+        from speech_pipeline.engines import faster_whisper_asr as adapter
+
+        # what faster-whisper calls before each window
+        assert list(inspect.signature(WhisperModel.get_prompt).parameters)[:3] == [
+            "self", "tokenizer", "previous_tokens",
+        ]
+        model = self._fake_model()
+        build = model.get_prompt
+        with patch("faster_whisper.WhisperModel", return_value=model):
+            self._engine(tmp_path).load()
+        tokenizer = Mock()
+        tokenizer.decode.return_value = " after all, and"
+        for written in (0, 10, 500):
+            tokens = list(range(written))
+            assert model.get_prompt(tokenizer, tokens, prefix=None) is build.return_value
+            build.assert_called_with(tokenizer, tokens[-adapter._OWN_TEXT:], prefix=None)
+            assert len(tokens) == written  # faster-whisper keeps its own list
+
+        # Text without punctuation would make Whisper leave it out from then on.
+        for text, shown in (("he's in the mantel-board", []), ("你好，再见", [1, 2]), ("यह है।", [1, 2])):
+            tokenizer.decode.return_value = text
+            model.get_prompt(tokenizer, [1, 2])
+            build.assert_called_with(tokenizer, shown)
+
+    @pytest.mark.parametrize(
+        "window,start,end,text",
+        [
+            (59.46, 59.64, 59.96, "like I said,"),  # only the pause after the last word is left
+            (59.84, 59.84, 89.82, "Thank you."),
+            (59.12, 59.12, 89.1, "Thank you for watching."),  # claims the whole 30 seconds
+            (58.48, 71.6, 73.52, "you"),  # starts after the end
+        ],
+    )
+    def test_text_invented_after_the_end_is_dropped(self, tmp_path, window, start, end, text):
+        segments = [self._raw(53.4, 59.4, " before he says,", 30.0), self._raw(start, end, text, window)]
+        assert self._texts(tmp_path, segments, 60.0, sound=59.85) == ["before he says,"]
+
+    def test_invented_text_is_found_when_silence_was_removed(self, tmp_path):
+        # 40 s of 100 are silence at the end, so the times alone look possible.
+        segments = [self._raw(53.4, 59.4, " Goodbye.", 30.0), self._raw(59.27, 89.25, " Thank you.", 59.27)]
+        assert self._texts(tmp_path, segments, 100.0, sound=60.0) == ["Goodbye."]
+
+    def test_whisper_does_not_work_on_what_is_left_after_the_last_word(self, tmp_path):
+        def decode():
+            yield self._raw(30.0, 36.0, " and can discover", 30.0)
+            yield self._raw(53.4, 59.6, " before he says,", 30.0)
+            raise AssertionError("the last 0.4 seconds were decoded")
+
+        assert self._texts(tmp_path, decode(), 60.0) == ["and can discover", "before he says,"]
+
+    @pytest.mark.parametrize(
+        "window,start,end",
+        [(59.15, 59.15, 60.15), (58.56, 58.56, 60.0), (58.04, 58.04, 68.0), (50.0, 50.0, 80.0)],
+    )
+    def test_real_words_at_the_end_are_kept(self, tmp_path, window, start, end):
+        segments = [self._raw(43.4, 48.0, " after all,", 30.0), self._raw(start, end, " one minute", window)]
+        assert self._texts(tmp_path, segments, 60.0) == ["after all,", "one minute"]
+
+    def test_a_very_short_recording_is_not_a_leftover(self, tmp_path):
+        assert self._texts(tmp_path, [self._raw(0.0, 1.0, " Yes.")], 0.4) == ["Yes."]
+
+    def test_times_stop_at_the_end_of_the_recording(self, tmp_path):
+        words = [SimpleNamespace(start=2.6, end=3.4, word=" guard.", probability=0.9)]
+        segments = [self._raw(1.0, 4.0, " under the guard.", words=words)]
+        assert self._texts(tmp_path, segments, 3.0, times="word") == ["under the guard."]
 
     def test_cancel_stops_between_segments(self, tmp_path):
         with patch("faster_whisper.WhisperModel", return_value=self._fake_model()):

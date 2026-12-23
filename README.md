@@ -51,12 +51,11 @@ Measured on a laptop with an i9-13900H and its built-in Iris Xe graphics, agains
 |---|---|
 | A transcript with speakers, `whisper-large-v3-turbo` and pyannote | 2.3 times as fast |
 | Speakers with pyannote | 3.9 times as fast |
-| Speech with `whisper-large-v3-turbo` | 2 times as fast |
-| Speech with `whisper-large-v3` | about 1.4 times as fast |
+| Speech with `whisper-large-v3-turbo` | 2.4 times as fast |
+| Speech with `whisper-large-v3` | 1.5 times as fast |
 | Speech with `whisper-small` | 1.3 times as fast |
 
 - **Choose `whisper-large-v3-turbo`** if you use Intel graphics: it gains most, because most of its work can be moved there.
-- The gain with `whisper-large-v3` holds while no passage has to be decoded again. This model sometimes gets caught in repetitions, on any device, and such a passage then takes many times longer.
 - Whisper tiny and base, Cohere and Nemotron stay on the processor. The app says so under the finished job.
 - Loading a model takes 5 to 7 seconds longer, and Whisper needs more memory: up to 6 GB for large-v3-turbo and 9 GB for large-v3.
 - If the graphics or their driver fail, the app continues on the processor.

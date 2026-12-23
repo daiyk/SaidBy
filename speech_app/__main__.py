@@ -116,6 +116,8 @@ def _run_window(core: Any, server: Any, dialogs: _WindowDialogs, debug: bool) ->
         min_size=(900, 600),
         text_select=True,
     )
+    if window is None:
+        return False
     dialogs.window = window
 
     def on_drop(event: dict) -> None:
@@ -127,7 +129,7 @@ def _run_window(core: Any, server: Any, dialogs: _WindowDialogs, debug: bool) ->
 
     def on_loaded() -> None:
         try:
-            window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+            window.dom.document.on("drop", DOMEventHandler(on_drop, True, True))
         except Exception as exc:
             logging.getLogger(__name__).warning("Drag and drop is unavailable: %s", exc)
 
@@ -193,16 +195,25 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     server.start()
     if native and dialogs is not None:
-        core.updater = updates.create(core.busy)
         restart = threading.Event()
+        install = threading.Event()
 
         def close_and_restart() -> None:
             restart.set()
             dialogs.window.destroy()
 
+        def close_and_install() -> None:
+            core.wait_for_update()
+            install.set()
+            dialogs.window.destroy()
+
+        core.updater = updates.create(core.busy, close_and_install)
         core.restarter = close_and_restart
-        if _run_window(core, server, dialogs, options.debug):
-            if restart.is_set():
+        ran = _run_window(core, server, dialogs, options.debug)
+        if isinstance(core.updater, updates.WinSparkleUpdater):
+            core.updater.finish(ran and install.is_set())
+        if ran:
+            if restart.is_set() and not install.is_set():
                 frozen = getattr(sys, "frozen", False)
                 program = [sys.executable] if frozen else [sys.executable, "-m", "speech_app"]
                 subprocess.Popen([*program, *args])

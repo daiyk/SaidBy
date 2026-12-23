@@ -54,6 +54,11 @@ Libraries
   Windows and Linux apps only. Its package includes oneDNN and oneTBB (Apache License 2.0).
 * Sparkle (MIT License), https://sparkle-project.org, in the macOS app only. Its
   licence is in the app as Sparkle-LICENSE.txt.
+* WinSparkle 0.9.4 (MIT License), https://winsparkle.org, in Windows builds with
+  in-app updates. Copyright (c) 2009-2026 Vaclav Slavik. Its licence and the
+  Expat licence are included in _internal/speech_app/WinSparkle as COPYING
+  and COPYING.expat. This product includes software developed by the OpenSSL
+  Project for use in the OpenSSL Toolkit (http://www.openssl.org/).
 * Silero VAD v6.2 (MIT License), https://github.com/snakers4/silero-vad,
   in the form published in the faster-whisper repository
 * pywebview (BSD 3-Clause License)

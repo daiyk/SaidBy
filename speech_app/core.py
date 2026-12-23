@@ -22,7 +22,7 @@ import uuid
 import webbrowser
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from speech_pipeline import __version__, catalog, intel
 from speech_pipeline.audio import (
@@ -77,7 +77,7 @@ class UserError(Exception):
     """A problem to show to the user as is."""
 
 
-class Dialogs:
+class Dialogs(Protocol):
     """File dialogs of the operating system; absent when running in a browser."""
 
     def open_files(self) -> List[str]:
@@ -178,7 +178,8 @@ class AppCore:
     def __init__(self, dialogs: Optional[Dialogs] = None):
         self.dialogs = dialogs
         # Set once the app window runs; None when this build cannot update itself.
-        self.updater: Optional[updates.SparkleUpdater] = None
+        self.updater: updates.SparkleUpdater | updates.WinSparkleUpdater | None = None
+        self._updating = False
         self.settings = settings_module.load(paths.settings_file())
         self.store = ModelStore(
             models_dir=paths.models_dir(), bundled_dirs=paths.bundled_model_dirs()
@@ -237,7 +238,8 @@ class AppCore:
                     "platform": sys.platform,
                     "native_dialogs": self.dialogs is not None,
                     "can_update": self.updater is not None,
-                    "can_restart": self.restarter is not None,
+                    "updating": self._updating,
+                    "can_restart": self.restarter is not None and not self._updating,
                     "models_dir": str(self.store.models_dir),
                     "data_dir": str(paths.data_dir()),
                 },
@@ -261,7 +263,7 @@ class AppCore:
             self._model_rows = store_summary(self.store)
         rows = []
         for row in self._model_rows:
-            download = self._downloads.get(row["id"])
+            download = self._downloads.get(str(row["id"]))
             rows.append({**row, "download": download.public() if download else None})
         return rows
 
@@ -336,7 +338,7 @@ class AppCore:
     def stage_files(self, file_paths: List[str], uploaded: bool = False) -> None:
         """Add files to the list waiting for "Start". Unreadable ones are kept
         in the list with the reason, so the user sees what happened to them."""
-        entries = []
+        entries: List[Dict[str, Any]] = []
         for raw in file_paths:
             path = Path(raw).expanduser()
             if path.is_dir():
@@ -481,6 +483,7 @@ class AppCore:
         """Queue every readable staged file with the given options."""
         options = self._check_options(raw_options)
         with self._lock:
+            self._allow_new_work()
             ready = [s for s in self._staged if not s["error"]]
             if not ready:
                 raise UserError("Add an audio or video file first.")
@@ -529,6 +532,7 @@ class AppCore:
 
     def retry_job(self, job_id: str) -> None:
         with self._lock:
+            self._allow_new_work()
             job = self._job(job_id)
             if job.status not in (ERROR, CANCELLED):
                 return
@@ -884,6 +888,7 @@ class AppCore:
         except ValueError as exc:
             raise UserError(str(exc)) from exc
         with self._lock:
+            self._allow_new_work()
             if token:
                 self.settings.update({"huggingface_token": token})
                 settings_module.save(self.settings, paths.settings_file())
@@ -989,17 +994,30 @@ class AppCore:
         """Look for a new version, or open the releases page if this build cannot."""
         if self.updater is None:
             webbrowser.open(updates.RELEASES_URL)
-        elif self.busy():
+        elif not isinstance(self.updater, updates.WinSparkleUpdater) and self.busy():
             # Installing an update restarts the app.
             raise UserError("Wait for the current items to finish, then check for updates.")
         else:
             self.updater.check()
 
+    def wait_for_update(self) -> None:
+        """After the user accepts the Windows installer, finish the existing queue."""
+        with self._changed:
+            self._updating = True
+            self._notify()
+            self._changed.wait_for(lambda: not self.busy())
+
+    def _allow_new_work(self) -> None:
+        if self._updating:
+            raise UserError("Wait for the update to finish and the app to reopen.")
+
     # -- the NVIDIA add-on ----------------------------------------------------------
 
     def install_nvidia(self) -> None:
-        if not self.nvidia.install():
-            raise UserError("The NVIDIA add-on cannot be installed now.")
+        with self._lock:
+            self._allow_new_work()
+            if not self.nvidia.install():
+                raise UserError("The NVIDIA add-on cannot be installed now.")
 
     def dismiss_nvidia(self) -> None:
         self.update_settings({"nvidia_offer_dismissed": True})
@@ -1012,6 +1030,7 @@ class AppCore:
         self.dismiss_nvidia()  # whoever removes it does not want to be asked again
 
     def restart(self) -> None:
+        self._allow_new_work()
         if self.restarter is None:
             raise UserError("Close the app and open it again.")
         if self.busy():

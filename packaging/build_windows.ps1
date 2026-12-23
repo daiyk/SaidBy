@@ -4,6 +4,7 @@
 #
 # Needs uv (https://docs.astral.sh/uv/), Inno Setup 6 (https://jrsoftware.org/isinfo.php)
 # and the speaker model in packaging\bundled_models (see packaging\README.md).
+# Set SPARKLE_PUBLIC_KEY to include in-app updates signed with that key.
 # Result: dist\SaidBy-<version>-windows-setup.exe
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -33,6 +34,7 @@ if (-not $iscc) { throw "Inno Setup 6 was not found. Get it from https://jrsoftw
 # The packaging group always brings the processor-only torch (see pyproject.toml).
 # The app downloads the NVIDIA build itself when someone wants it.
 Invoke-Step uv @("sync", "--group", "packaging")
+Invoke-Step uv @("run", "python", "packaging/winsparkle.py")
 Invoke-Step uv @("run", "python", "packaging/make_icon.py")
 Invoke-Step uv @("run", "python", "packaging/collect_licenses.py")
 Invoke-Step uv @("run", "python", "packaging/bundle_models.py", "--require-speaker-model")

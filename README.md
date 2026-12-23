@@ -12,9 +12,12 @@ app for everyday use, and a command line and Python API underneath it.
 
 ## The desktop app
 
-On an Apple Silicon Mac, download the `.dmg` from the [releases](https://github.com/daiyk/Speech-Speaker-Recognition/releases) and drag the app onto Applications. The app is not notarized by Apple: if macOS blocks the first start and you trust the download, choose *System Settings > Privacy & Security > Open Anyway*. Later versions install from inside the app: *About > Check for updates*.
+You can find published builds on the [releases page](https://github.com/daiyk/SaidBy/releases).
 
-On Windows 10 and 11 there is one installer for every PC with an Intel or AMD processor. It needs no administrator rights. There is no download of it yet; build it as described in the next link. Windows may show "Windows protected your PC" because the installer is not signed: choose *More info > Run anyway*.
+- On an Apple Silicon Mac, open the disk image and drag SaidBy onto Applications. The app is not notarized by Apple. If macOS blocks the first start and you trust the download, choose *System Settings > Privacy & Security > Open Anyway*.
+- On Windows 10 and 11, use the file ending in `-windows-setup.exe` for Intel and AMD PCs. If your release has no Windows installer, [build one locally](packaging/README.md). It installs for your account without administrator rights. Windows may show a SmartScreen warning because the installer has no Windows code-signing certificate.
+
+For later versions, choose **About > Check for updates**. SaidBy checks only when you ask. On Windows, choose **Install update** to download the installer, then choose it again to install. SaidBy finishes any transcriptions and downloads, closes and reopens after setup. Your transcripts, models and settings stay in place. In a web browser, from source or in a build without an update key, **Open the download page** takes you to GitHub.
 
 [packaging/README.md](packaging/README.md) describes how to build an installer yourself and how to publish a release. To run the app from the source:
 
@@ -90,7 +93,7 @@ A model already in this computer's Hugging Face cache is found and reused instea
 - Models are only ever read from folders on disk. The pipeline never downloads anything.
 - Downloads happen in a separate helper process, started only by the *Download* button or `speech-pipeline models download`. It stops when the app is closed.
 - The NVIDIA add-on comes from PyTorch's own server, also only on request, and is used only if its SHA-256 matches the one built into the app. Looking for a card sends nothing anywhere.
-- The app looks for a new version only when you press *Check for updates*. That asks GitHub for this project's release feed and sends no information about you or your files. An update is only installed if it carries this project's signature.
+- *Check for updates* asks GitHub for the release feed. It sends no recordings or transcripts. SaidBy verifies the project's signature on the download before installing it.
 - The app's interface is served to its own window from `127.0.0.1` and is protected by a random key created at each start; it loads nothing from the internet.
 
 ## Command line
@@ -168,7 +171,8 @@ speech_pipeline/          the engine, usable on its own
 speech_app/               the desktop app
   core.py                 file queue, jobs, results, model downloads, settings
   server.py               local server behind the window
-  updates.py              in-app updates of the macOS app (Sparkle)
+  updates.py              in-app updates on macOS (Sparkle) and Windows (WinSparkle)
+  _winsparkle.py          Windows library calls and installer version checks
   graphics.py             lists the graphics hardware for the settings
   nvidia.py               finds an NVIDIA card and loads the add-on on Windows
   nvidia_install.py       downloads, checks and unpacks the add-on, in its own process

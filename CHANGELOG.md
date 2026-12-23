@@ -1,11 +1,11 @@
 # Changelog
 
-The entry of a version is shown on its GitHub release and in the app's update window.
+Each version's notes appear on GitHub and in the Mac update window.
 
 ## v0.3.0 — 2026-12-22
 
-- On a Mac, the app can now update itself: press **Check for updates** on the About page. It looks for a new version only when you press the button, and installs nothing that is not signed by this project.
-- An update waits until running transcriptions are finished. Your transcripts, settings and downloaded models stay as they are.
+- On Windows and Mac, choose **About > Check for updates** to get a new version. SaidBy only checks when you ask and verifies the download's signature before installing it.
+- Updates wait for transcriptions and downloads to finish. SaidBy reopens with your transcripts, settings and downloaded models in place.
 - The app can now be built for Windows, with an optional add-on that uses NVIDIA graphics cards.
 - On Windows, the app uses the graphics built into Intel processors when they look faster than the processor. With Whisper large-v3 turbo and pyannote on an Iris Xe, a transcript with speakers takes less than half the time. There is nothing to install.
 - **Graphics acceleration** in the settings shows the graphics hardware of your computer and lets you choose what every transcript runs on. *Run on* under *More options* now changes only the next one.

@@ -10,9 +10,8 @@ one.
 | macOS (Apple Silicon) | `./packaging/build_macos.sh` | `dist/…-macos-arm64.dmg` |
 | Windows | `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1` | `dist\…-windows-setup.exe` |
 
-Each build runs on its own platform: a Windows installer cannot be built on a
-Mac. On GitHub, `release.yml` builds and publishes the macOS app (see below), and
-`build-installers.yml` builds the Windows installer when started by hand.
+Each build runs on its own platform. On GitHub, `release.yml` builds the
+two installers in parallel and publishes both in a single release.
 
 The Windows build needs [uv](https://docs.astral.sh/uv/),
 [Inno Setup 6](https://jrsoftware.org/isinfo.php) and the speaker model (see
@@ -21,21 +20,21 @@ processor-only PyTorch and is for every PC; the app fetches the NVIDIA build its
 
 ## Publishing a release
 
-Pushing any tag runs the tests on GitHub. A tag such as `v0.3.0` is then built,
-signed and published, and installed Macs find it under *About > Check for
-updates*. If any step fails, nothing is published.
+Pushing any tag runs the tests on macOS and Windows. A release tag such as
+`v0.3.0` also builds and signs both updates. Installed copies find them under
+*About > Check for updates*.
 
 **Once**, add two secrets under *Settings > Secrets and variables > Actions*:
 
 | Secret | What it is |
 |---|---|
-| `SPARKLE_PRIVATE_KEY` | The private Sparkle key, a base64-encoded 32-byte seed. One key can serve several apps, but every repository needs its own copy of the secret. **Never change it after the first release**: installed copies only trust the key they were built with. |
+| `SPARKLE_PRIVATE_KEY` | SaidBy's private Sparkle key, a base64-encoded 32-byte Ed25519 seed. Both platforms use the same key. **Keep it for every release.** Installed copies only trust the public key they were built with. |
 | `HF_TOKEN` | A read-only Hugging Face token of an account that has accepted the [terms of the speaker model](https://huggingface.co/pyannote/speaker-diarization-community-1). GitHub has no copy of the model, and the build stops without it. |
 
 **For every release:**
 
 1. Set the new version in `speech_pipeline/__init__.py` and `pyproject.toml`, and run `uv lock`.
-2. Add an entry at the top of `CHANGELOG.md`, headed `## v0.4.0 — 2027-01-31`. People see it in the update window.
+2. Add an entry at the top of `CHANGELOG.md`, headed `## v0.4.0 — 2027-01-31`. The notes appear on GitHub and in the Mac update window.
 3. Commit, check with `python3 packaging/release.py v0.4.0`, then tag and push:
 
 ```bash
@@ -46,21 +45,72 @@ git tag v0.4.0
 git push origin v0.4.0
 ```
 
-The run first checks the secrets, that these versions agree, and that the tag is
-newer than the last release. If a run fails for a reason outside the code, re-run
-it from the Actions tab. If the code has to change, use a new version.
+Before the builds, the workflow checks the tag, versions, notes and secrets.
+It derives the public key and verifies the previous release's signed Mac feed
+with that key. The build jobs receive only the public update key. Both must
+start the packaged app and find the bundled speaker model. The Windows job
+also checks the installer's file version.
 
-Once the workflow is on the `main` branch, *Actions > Release > Run workflow* does
-everything except publishing and attaches the result to the run.
+The last job runs `sign_release.sh` on macOS. It checks the two downloads
+against their feeds and signatures, uploads all four files to a draft, then
+publishes it. A failed upload leaves a draft. Re-run the workflow if the
+failure was temporary. Use a new version for a code change.
+
+Once the workflow is on the default branch, *Actions > Release > Run workflow*
+builds, signs and checks the files without publishing. Download the `release`
+artifact from the run.
 
 ## In-app updates
 
-The macOS app contains [Sparkle](https://sparkle-project.org). `build_macos.sh`
-adds it when `SPARKLE_PUBLIC_KEY` is set; without it, and on Windows and Linux,
-the About page links to the releases instead. The app reads `appcast.xml` from
-the latest release, so every release needs that file next to its disk image.
-Automatic checks are off: the app goes online only when someone presses the
-button. Each update downloads the whole disk image.
+Set `SPARKLE_PUBLIC_KEY` to the base64-encoded 32-byte public key before
+building locally to include the updater. Keep the private key off build
+machines. With no public key, from source or in a web browser, the About
+button opens the [releases page](https://github.com/daiyk/SaidBy/releases).
+Neither updater loads until someone presses *Check for updates*.
+
+Every release needs both feeds at `https://github.com/daiyk/SaidBy/releases/latest/download/`.
+
+| Platform | Feed | Download |
+|---|---|---|
+| macOS | `appcast.xml` | `SaidBy-<version>-macos-arm64.dmg` |
+| Windows | `appcast-windows.xml` | `SaidBy-<version>-windows-setup.exe` |
+
+[Sparkle](https://sparkle-project.org) signs the Mac feed and disk image.
+Keep the signed XML unchanged. [WinSparkle](https://winsparkle.org) would
+treat a disk image without a platform marker as a Windows update. Its own
+feed has a single `windows-x64` item and no HTML release notes. HTTPS and
+GitHub protect that feed. WinSparkle checks the installer's Ed25519 signature,
+and SaidBy requires the signed file version to be newer than the running app.
+Keep the installer smaller than 2 GiB so WinSparkle can verify it.
+
+`winsparkle.py` checks the SHA-256 of the 0.9.4 archive and stages the x64
+DLL, its licences and `build/update.json`. Settings stay in memory, with
+automatic checks disabled. After the user confirms the download and installation,
+SaidBy waits for transcriptions and downloads, closes its window, then starts
+Setup with `/SILENT /NOCANCEL /NORESTART /UPDATE=1`. These options are fixed
+in the app. Setup waits up to 30 seconds for SaidBy to exit, warns if another
+copy is open and reopens the new app after installation. The next launch
+removes the temporary installer using `update-download.txt` in the app data
+folder. If Setup is still running, cleanup retries on a later launch.
+
+### Trying an update locally on Windows
+
+1. Use `bin/winsparkle-tool.exe` from the WinSparkle 0.9.4 archive in a
+   private test folder. Run `winsparkle-tool.exe generate-key -f trial.key`.
+   Use its printed public key as `SPARKLE_PUBLIC_KEY` for both test versions.
+2. Give the test installer its own Inno Setup AppId and target folder. Disable
+   shortcuts and cleanup of the old shortcuts. Use a separate
+   `SPEECH_APP_DATA_DIR` for the trial.
+3. Sign the newer installer with `winsparkle-tool.exe sign -f trial.key <installer.exe>`.
+   Pass the installer path, version, local server URL and printed signature to
+   `windows_feed` in `packaging/appcast.py`. Serve only the installer and XML
+   on `127.0.0.1`. Keep the test key outside that folder.
+4. Point the older test copy's `_internal/speech_app/update.json` at the local
+   `appcast-windows.xml`. Check the current version, a bad signature and an older
+   signed installer advertised as newer before trying the upgrade. Repeat with
+   a transcription in progress and with a second copy open.
+
+See [the Windows update plan](../specs/windows-updates.md) for the expected results.
 
 ## The NVIDIA add-on
 
@@ -118,6 +168,12 @@ runs on the processor.
   from Explorer by hand), a model download, transcripts with speakers, closing during
   a job and a download, installing over an older copy, and uninstalling, which keeps
   the user's data.
+* On Windows 11, an isolated 0.3.0 build checked a local feed on request, verified
+  a test signature, installed 0.3.1 and reopened. A second run finished a real
+  transcription before closing. Setup warned after 30 seconds with another copy
+  running. WinSparkle reported the current version and rejected a bad signature.
+  SaidBy rejected a signed 0.2.9 installer advertised as 9.0.0. A build without
+  a public key offered the download page even with a cached DLL in the build folder.
 * NVIDIA add-on, also in the installed app: offer, installation, restart, use by both
   models, removal. 3:13 minutes of speech with Whisper large-v3 turbo and pyannote
   took 165 s on the processor and 8 s on the card (16 to 55 s the first time after a
@@ -162,8 +218,9 @@ Unsigned apps work, but the system warns the first time:
   Open Anyway. To avoid the warning, sign and
   notarise with an Apple Developer ID (`SIGN_IDENTITY=… ./packaging/build_macos.sh`,
   then `xcrun notarytool`).
-* Windows: SmartScreen shows "Windows protected your PC"; choose More info,
-  Run anyway. A code-signing certificate removes it.
+* Windows may show a SmartScreen warning. The Ed25519 signature checked by
+  WinSparkle is separate from a Windows Authenticode signature. The current
+  installer and WinSparkle DLL have no Authenticode signature.
 
 ## Licences
 

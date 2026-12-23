@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from speech_pipeline import catalog
 from speech_pipeline.store import ModelStore
@@ -20,6 +21,7 @@ def script(name):
 
 bundle_models = script("bundle_models")
 release = script("release")
+make_icon = script("make_icon")
 
 PYANNOTE = catalog.get("pyannote-community-1")
 
@@ -108,3 +110,19 @@ def test_a_release_needs_the_speaker_model(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["bundle_models.py", "--require-speaker-model"])
     assert bundle_models.main() == 1
     assert "no speaker model" in capsys.readouterr().err
+
+
+def test_the_app_shows_the_icon_of_the_installers():
+    """Both come from one drawing: run packaging/make_icon.py after changing it."""
+    assert make_icon.SVG_FILE.read_text(encoding="utf-8") == make_icon.svg()
+    page = (make_icon.SVG_FILE.parent / "index.html").read_text(encoding="utf-8")
+    assert page.count(make_icon.SVG_FILE.name) == 2  # the sidebar and the browser tab
+    with Image.open(make_icon.ICO_FILE) as icon:  # the window on Windows
+        assert icon.info["sizes"] == {(size, size) for size in make_icon.ICO_SIZES}
+
+
+def test_the_icon_is_drawn_at_any_size():
+    icon = make_icon.draw(32, make_icon.WINDOWS_MARGIN)
+    assert icon.size == (32, 32)
+    assert icon.getpixel((0, 0))[3] == 0  # the corners of the tile are see-through
+    assert icon.getpixel((16, 16))[3] == 255

@@ -95,13 +95,7 @@ a:hover, .link:hover { text-decoration: underline; }
   border-right: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 18px; }
-.brand-mark {
-  width: 30px; height: 30px; flex: none;
-  display: grid; place-items: center;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #5b6bff, #9a5cf5);
-}
-.brand-mark svg { width: 19px; height: 19px; margin-left: -2px; }
+.brand-mark { width: 30px; height: 30px; flex: none; }
 .brand-name { font-weight: 650; font-size: 13px; line-height: 1.2; }
 .nav-item {
   display: flex; align-items: center; gap: 10px;

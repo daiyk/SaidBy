@@ -25,7 +25,7 @@ from typing import Any, List, Optional
 # any other library is loaded.
 import speech_pipeline  # noqa: F401
 
-from . import APP_NAME, paths, updates
+from . import APP_ID, APP_NAME, paths, updates
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -50,6 +50,20 @@ def _tell_installer() -> None:
 
         # Never closed: Windows does that when the app ends.
         ctypes.windll.kernel32.CreateMutexW(None, False, "SpeechSpeakerRecognition")
+
+
+def _window_icon() -> Optional[str]:
+    """The icon for the window and its taskbar button, where the app has to name it."""
+    if sys.platform != "win32":
+        return None  # macOS takes it from the app, Linux from the desktop
+    if not getattr(sys, "frozen", False):
+        import ctypes
+
+        # From the source the program is Python. Under a name of its own, the
+        # taskbar shows the icon of the window and not the one of Python.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{APP_ID}.Source")
+    icon = paths.web_dir() / "icon.ico"
+    return str(icon) if icon.is_file() else None
 
 
 class _WindowDialogs:
@@ -119,7 +133,7 @@ def _run_window(core: Any, server: Any, dialogs: _WindowDialogs, debug: bool) ->
 
     window.events.loaded += on_loaded
     try:
-        webview.start(debug=debug)
+        webview.start(debug=debug, icon=_window_icon())
     except Exception as exc:
         logging.getLogger(__name__).warning("The native window failed: %s", exc)
         return False
